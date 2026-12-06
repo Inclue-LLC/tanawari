@@ -1,0 +1,26 @@
+rules_version = '2';
+
+// 商品画像。社内アカウントだけがアップロード・閲覧できる。
+// ドメインを変えるときは js/config.js の allowedDomains と firestore.rules も合わせて変更する。
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isMember() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email.matches('.*@inclue-llc[.]jp$');
+    }
+
+    match /images/{fileName} {
+      allow read: if isMember();
+      // 新規アップロードのみ（5MB 未満の画像）。上書き・削除は不可
+      allow create: if isMember()
+        && request.resource.size < 5 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*');
+      allow update, delete: if false;
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

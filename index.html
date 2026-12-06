@@ -18,8 +18,8 @@
     </div>
 
     <div class="group">
-      <button data-action="undo" id="btn-undo" title="元に戻す (Ctrl+Z)">↶ 元に戻す</button>
-      <button data-action="redo" id="btn-redo" title="やり直し (Ctrl+Y)">↷ やり直し</button>
+      <button data-action="undo" id="btn-undo" title="元に戻す (Ctrl+Z)" aria-label="元に戻す">↶</button>
+      <button data-action="redo" id="btn-redo" title="やり直し (Ctrl+Y)" aria-label="やり直し">↷</button>
     </div>
 
     <div class="group segmented" role="tablist">
@@ -27,9 +27,19 @@
       <button data-action="view-table" id="tab-table" role="tab">棚割表</button>
     </div>
 
+    <div class="group">
+      <label class="inline" title="画像のない商品と枠の色分け">色分け
+        <select id="color-by">
+          <option value="title">作品</option>
+          <option value="character">キャラクター</option>
+          <option value="kind">商品種別</option>
+        </select>
+      </label>
+      <label class="inline check"><input type="checkbox" id="show-images"> 画像</label>
+    </div>
+
     <div class="group zoom">
-      <span>縮尺</span>
-      <input type="range" id="zoom" min="0.08" max="1.2" step="0.01" title="Ctrl + マウスホイールでも拡大縮小できます">
+      <input type="range" id="zoom" min="0.08" max="1.5" step="0.01" title="縮尺（Ctrl + マウスホイールでも変更できます）">
       <span id="zoom-label" class="mono"></span>
       <button data-action="zoom-fit" title="全体が収まるように表示">全体</button>
     </div>
@@ -45,7 +55,8 @@
         <div class="menu-label">全データ</div>
         <button data-action="backup">全データをバックアップ</button>
         <button data-action="restore">バックアップから復元</button>
-        <button data-action="reset" class="danger-text">サンプルデータに戻す</button>
+        <button data-action="load-sample">サンプルデータを追加</button>
+        <div class="user-box" id="user-box" hidden></div>
       </div>
     </details>
   </header>
@@ -53,18 +64,23 @@
   <main class="layout">
     <aside class="sidebar">
       <div class="side-head">
-        <h2>商品マスタ</h2>
+        <h2>商品マスタ <small id="product-count"></small></h2>
         <button data-action="product-new" class="primary small">＋ 商品追加</button>
       </div>
       <div class="side-filter">
-        <input type="search" id="product-search" placeholder="商品名・JAN・メーカーで検索">
-        <select id="product-category"></select>
+        <input type="search" id="product-search" placeholder="商品名・キャラ・JAN・品番で検索">
+        <div class="filter-row">
+          <select id="filter-title" title="作品で絞り込み"></select>
+          <select id="filter-kind" title="商品種別で絞り込み"></select>
+        </div>
+        <label class="check"><input type="checkbox" id="filter-unplaced"> この棚割で未配置の商品のみ</label>
       </div>
       <p class="hint">商品を棚へドラッグして配置。クリックで配置箇所を強調、ダブルクリックで編集。</p>
       <div id="product-list" class="product-list"></div>
       <div class="side-foot">
         <button data-action="products-import" class="small">CSV 取込</button>
         <button data-action="products-export" class="small">CSV 出力</button>
+        <button data-action="images-bulk" class="small" title="ファイル名を JAN コードまたは品番にした画像をまとめて登録">画像一括登録</button>
         <button data-action="products-template" class="small ghost">取込用テンプレート</button>
       </div>
     </aside>
@@ -83,31 +99,65 @@
   <div id="drop-indicator" class="drop-indicator" hidden></div>
   <div id="toast" class="toast" hidden></div>
 
+  <!-- ログイン（クラウドモード） -->
+  <div id="auth-screen" class="auth-screen" hidden>
+    <div class="auth-card">
+      <div class="brand big">棚割作成ツール</div>
+      <p id="auth-message">読み込み中…</p>
+      <button data-action="sign-in" id="btn-sign-in" class="primary large" hidden>Google アカウントでログイン</button>
+      <button data-action="sign-out" id="btn-sign-out-denied" hidden>別のアカウントでログインし直す</button>
+    </div>
+  </div>
+
   <!-- 商品編集 -->
-  <dialog id="product-dialog">
+  <dialog id="product-dialog" class="wide">
     <form method="dialog" id="product-form">
       <h3 id="product-dialog-title">商品</h3>
-      <div class="form-grid">
-        <label class="span2">商品名 <span class="req">*</span><input name="name" required></label>
-        <label>JAN コード<input name="jan" inputmode="numeric" maxlength="14"></label>
-        <label>メーカー<input name="maker"></label>
-        <label>カテゴリ<input name="category" list="category-options"></label>
-        <label>売価 (円)<input name="price" type="number" min="0" step="1"></label>
-        <label>幅 W (mm) <span class="req">*</span><input name="width" type="number" min="1" step="1" required></label>
-        <label>高さ H (mm) <span class="req">*</span><input name="height" type="number" min="1" step="1" required></label>
-        <label>奥行 D (mm)<input name="depth" type="number" min="1" step="1"></label>
-        <label>表示色<input name="color" type="color"></label>
-        <label class="span2">画像 URL（任意・正面画像）<input name="image" type="url" placeholder="https://..."></label>
+      <div class="product-form-body">
+        <div class="image-pane">
+          <div class="image-drop" id="image-drop" tabindex="0" title="クリックまたは画像をドロップ">
+            <img id="image-preview" alt="" hidden>
+            <span id="image-placeholder">画像をドロップ<br>またはクリックして選択</span>
+          </div>
+          <div class="image-actions">
+            <button type="button" data-action="image-pick" class="small">画像を選択</button>
+            <button type="button" data-action="image-clear" class="small ghost danger-text" id="image-clear">画像を外す</button>
+          </div>
+          <button type="button" data-action="image-fit-height" class="small" id="image-fit-height" title="画像の縦横比と幅から高さを計算します">縦横比から高さを計算</button>
+          <p class="hint tight">正面の画像を推奨。自動で縮小して保存します。</p>
+          <input type="hidden" name="image">
+        </div>
+        <div class="form-grid">
+          <label class="span2">商品名 <span class="req">*</span><input name="name" required></label>
+          <label>作品名<input name="title" list="title-options" placeholder="例：〇〇〇"></label>
+          <label>キャラクター<input name="character" list="character-options" placeholder="集合・ランダムは空欄可"></label>
+          <label>商品種別<input name="kind" list="kind-options" placeholder="例：アクリルスタンド"></label>
+          <label>販売形態<select name="sales"><option>通常</option><option>ブラインド</option><option>BOX</option></select></label>
+          <label>JAN コード<input name="jan" inputmode="numeric" maxlength="14"></label>
+          <label>品番<input name="sku"></label>
+          <label>メーカー<input name="maker" list="maker-options"></label>
+          <label>売価 (円・税込)<input name="price" type="number" min="0" step="1"></label>
+          <label>発売日<input name="release" type="date"></label>
+          <span></span>
+          <label>幅 W (mm) <span class="req">*</span><input name="width" type="number" min="1" step="1" required></label>
+          <label>高さ H (mm) <span class="req">*</span><input name="height" type="number" min="1" step="1" required></label>
+          <label>奥行 D (mm)<input name="depth" type="number" min="1" step="1"></label>
+          <p class="hint tight span2" id="kind-hint">寸法はパッケージ（台紙・ヘッダー）込み。商品種別を選ぶと標準サイズが入ります。</p>
+        </div>
       </div>
       <p class="form-error" id="product-error"></p>
       <div class="dialog-actions">
         <button type="button" data-action="product-delete" class="danger" id="product-delete">この商品を削除</button>
+        <button type="button" data-action="product-copy" id="product-copy" title="キャラクター違いなどを続けて登録するときに">複製して新規登録</button>
         <span class="spacer"></span>
         <button value="ok" class="primary">保存</button>
         <button value="cancel" formnovalidate>キャンセル</button>
       </div>
     </form>
-    <datalist id="category-options"></datalist>
+    <datalist id="title-options"></datalist>
+    <datalist id="character-options"></datalist>
+    <datalist id="kind-options"></datalist>
+    <datalist id="maker-options"></datalist>
   </dialog>
 
   <!-- 棚割新規作成 -->
@@ -115,13 +165,24 @@
     <form method="dialog" id="pg-form">
       <h3>棚割を新規作成</h3>
       <div class="form-grid">
+        <label class="span2">什器のひな形
+          <select name="preset" id="pg-preset">
+            <option value="wall">壁面 有孔ボード（フック 5 段）W900×H1800</option>
+            <option value="mix" selected>フック 3 段 ＋ 棚 2 段 W900×H1800</option>
+            <option value="gondola">ゴンドラ棚（棚 5 段）W900×H1800</option>
+            <option value="end">エンド（フック 2 段 ＋ 棚 3 段）W600×H1500</option>
+            <option value="counter">レジ前 小型什器（フック 3 段）W450×H900</option>
+          </select>
+        </label>
         <label class="span2">棚割名 <span class="req">*</span><input name="name" required value="新しい棚割"></label>
-        <label class="span2">店舗・売場<input name="store" placeholder="例：〇〇店 飲料"></label>
-        <label>本数（ゴンドラ）<input name="bays" type="number" min="1" max="40" value="3" required></label>
-        <label>段数（1本あたり）<input name="shelves" type="number" min="1" max="15" value="5" required></label>
+        <label class="span2">店舗・売場<input name="store" placeholder="例：〇〇店 2F グッズ"></label>
+        <label>本数（什器の数）<input name="bays" type="number" min="1" max="40" value="3" required></label>
+        <span></span>
+        <label>フック段数<input name="hooks" type="number" min="0" max="20" value="3" required></label>
+        <label>棚段数<input name="shelves" type="number" min="0" max="15" value="2" required></label>
         <label>幅 (mm)<input name="width" type="number" min="100" step="10" value="900" required></label>
         <label>高さ (mm)<input name="height" type="number" min="300" step="10" value="1800" required></label>
-        <label>奥行 (mm)<input name="depth" type="number" min="100" step="10" value="450" required></label>
+        <label>奥行 (mm)<input name="depth" type="number" min="50" step="10" value="450" required></label>
         <label>ベース高 (mm)<input name="base" type="number" min="0" step="10" value="100" required></label>
       </div>
       <div class="dialog-actions">
@@ -132,8 +193,11 @@
     </form>
   </dialog>
 
+  <script src="js/config.js"></script>
   <script src="js/util.js"></script>
+  <script src="js/images.js"></script>
   <script src="js/store.js"></script>
+  <script src="js/cloud.js"></script>
   <script src="js/app.js"></script>
 </body>
 </html>

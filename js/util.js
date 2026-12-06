@@ -98,15 +98,27 @@ const U = (() => {
     setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   }
 
-  function pickFile(accept) {
+  /** ファイル選択ダイアログ。選ばれたファイルの配列を返す（キャンセル時は空配列） */
+  function pickFiles(accept, multiple = false) {
     return new Promise((resolve) => {
       const input = document.createElement('input');
       input.type = 'file';
       input.accept = accept;
-      input.onchange = () => resolve(input.files[0] || null);
+      input.multiple = multiple;
+      input.onchange = () => resolve([...input.files]);
+      input.addEventListener('cancel', () => resolve([]));
       input.click();
     });
   }
+
+  /** "2026/1/5" などを "2026-01-05" に揃える */
+  function normDate(s) {
+    const m = String(s || '').trim().match(/^(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?/);
+    return m ? `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}` : String(s || '').trim();
+  }
+
+  /** CSS の url("...") に安全に埋め込めるよう、引用符・括弧・空白などをパーセントエンコード */
+  const cssUrl = (u) => String(u || '').replace(/["'()\\\s<>]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0'));
 
   const fmt = (n) => Number(n || 0).toLocaleString('ja-JP', { maximumFractionDigits: 1 });
   const stamp = () => {
@@ -119,6 +131,6 @@ const U = (() => {
 
   return {
     uid, esc, num, clamp, colorFor, isColor, textColor, parseCSV, toCSV, decodeText,
-    download, pickFile, fmt, stamp, dateTime, safeName,
+    download, pickFiles, normDate, cssUrl, fmt, stamp, dateTime, safeName,
   };
 })();

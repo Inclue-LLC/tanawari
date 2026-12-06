@@ -1,0 +1,35 @@
+rules_version = '2';
+
+// 社内アカウント（メール確認済み・許可ドメイン）だけが読み書きできる。
+// ドメインを変えるときは js/config.js の allowedDomains と storage.rules も合わせて変更する。
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isMember() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email.matches('.*@inclue-llc[.]jp$');
+    }
+
+    // 商品マスタ（1 商品 = 1 ドキュメント）
+    match /products/{productId} {
+      allow read, delete: if isMember();
+      allow create, update: if isMember()
+        && request.resource.data.name is string
+        && request.resource.data.width is number
+        && request.resource.data.height is number;
+    }
+
+    // 棚割（1 棚割 = 1 ドキュメント。本体は json フィールドに文字列で保存）
+    match /planograms/{planogramId} {
+      allow read, delete: if isMember();
+      allow create, update: if isMember()
+        && request.resource.data.json is string
+        && request.resource.data.json.size() < 900000;
+    }
+
+    // それ以外は誰も読み書きできない
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
