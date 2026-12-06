@@ -15,7 +15,9 @@
     search: '',
     category: '',
   };
-  const savePrefs = () => localStorage.setItem(PREF_KEY, JSON.stringify({ scale: ui.scale, view: ui.view }));
+  const savePrefs = () => {
+    try { localStorage.setItem(PREF_KEY, JSON.stringify({ scale: ui.scale, view: ui.view })); } catch { /* 保存できない環境では無視 */ }
+  };
 
   let drag = null; // { type: 'product', productId } | { type: 'item', itemId }
   let editingProductId = null;

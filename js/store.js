@@ -120,13 +120,15 @@ const Store = (() => {
   }
 
   let saveTimer = null;
+  let saveFailed = false;
   function save() {
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
       try {
         localStorage.setItem(KEY, JSON.stringify(state));
       } catch (e) {
-        alert('ブラウザへの保存に失敗しました（容量不足の可能性があります）。JSON に書き出して保管してください。');
+        if (!saveFailed) alert('ブラウザへの保存に失敗しました（容量不足またはブラウザの設定による可能性があります）。JSON に書き出して保管してください。');
+        saveFailed = true;
       }
     }, 150);
   }
