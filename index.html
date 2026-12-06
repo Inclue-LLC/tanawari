@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>棚割作成ツール</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">棚割作成ツール</div>
+
+    <div class="group">
+      <select id="pg-select" title="棚割を切り替え"></select>
+      <button data-action="pg-new" title="棚割を新規作成">新規</button>
+      <button data-action="pg-duplicate" title="表示中の棚割を複製">複製</button>
+      <button data-action="pg-delete" class="ghost danger-text" title="表示中の棚割を削除">削除</button>
+    </div>
+
+    <div class="group">
+      <button data-action="undo" id="btn-undo" title="元に戻す (Ctrl+Z)">↶ 元に戻す</button>
+      <button data-action="redo" id="btn-redo" title="やり直し (Ctrl+Y)">↷ やり直し</button>
+    </div>
+
+    <div class="group segmented" role="tablist">
+      <button data-action="view-chart" id="tab-chart" role="tab">棚割図</button>
+      <button data-action="view-table" id="tab-table" role="tab">棚割表</button>
+    </div>
+
+    <div class="group zoom">
+      <span>縮尺</span>
+      <input type="range" id="zoom" min="0.08" max="1.2" step="0.01" title="Ctrl + マウスホイールでも拡大縮小できます">
+      <span id="zoom-label" class="mono"></span>
+      <button data-action="zoom-fit" title="全体が収まるように表示">全体</button>
+    </div>
+
+    <details class="menu">
+      <summary>ファイル ▾</summary>
+      <div class="menu-body">
+        <div class="menu-label">棚割</div>
+        <button data-action="export-json">棚割を書き出し (JSON)</button>
+        <button data-action="import-json">棚割を読み込み (JSON)</button>
+        <button data-action="export-table-csv">棚割表を CSV 出力</button>
+        <button data-action="print">印刷 / PDF 保存</button>
+        <div class="menu-label">全データ</div>
+        <button data-action="backup">全データをバックアップ</button>
+        <button data-action="restore">バックアップから復元</button>
+        <button data-action="reset" class="danger-text">サンプルデータに戻す</button>
+      </div>
+    </details>
+  </header>
+
+  <main class="layout">
+    <aside class="sidebar">
+      <div class="side-head">
+        <h2>商品マスタ</h2>
+        <button data-action="product-new" class="primary small">＋ 商品追加</button>
+      </div>
+      <div class="side-filter">
+        <input type="search" id="product-search" placeholder="商品名・JAN・メーカーで検索">
+        <select id="product-category"></select>
+      </div>
+      <p class="hint">商品を棚へドラッグして配置。クリックで配置箇所を強調、ダブルクリックで編集。</p>
+      <div id="product-list" class="product-list"></div>
+      <div class="side-foot">
+        <button data-action="products-import" class="small">CSV 取込</button>
+        <button data-action="products-export" class="small">CSV 出力</button>
+        <button data-action="products-template" class="small ghost">取込用テンプレート</button>
+      </div>
+    </aside>
+
+    <section class="workspace">
+      <div class="print-title" id="print-title"></div>
+      <div id="canvas" class="canvas"></div>
+      <div id="table-view" class="table-view" hidden></div>
+    </section>
+
+    <aside class="inspector" id="inspector"></aside>
+  </main>
+
+  <footer class="statusbar" id="statusbar"></footer>
+
+  <div id="drop-indicator" class="drop-indicator" hidden></div>
+  <div id="toast" class="toast" hidden></div>
+
+  <!-- 商品編集 -->
+  <dialog id="product-dialog">
+    <form method="dialog" id="product-form">
+      <h3 id="product-dialog-title">商品</h3>
+      <div class="form-grid">
+        <label class="span2">商品名 <span class="req">*</span><input name="name" required></label>
+        <label>JAN コード<input name="jan" inputmode="numeric" maxlength="14"></label>
+        <label>メーカー<input name="maker"></label>
+        <label>カテゴリ<input name="category" list="category-options"></label>
+        <label>売価 (円)<input name="price" type="number" min="0" step="1"></label>
+        <label>幅 W (mm) <span class="req">*</span><input name="width" type="number" min="1" step="1" required></label>
+        <label>高さ H (mm) <span class="req">*</span><input name="height" type="number" min="1" step="1" required></label>
+        <label>奥行 D (mm)<input name="depth" type="number" min="1" step="1"></label>
+        <label>表示色<input name="color" type="color"></label>
+        <label class="span2">画像 URL（任意・正面画像）<input name="image" type="url" placeholder="https://..."></label>
+      </div>
+      <p class="form-error" id="product-error"></p>
+      <div class="dialog-actions">
+        <button type="button" data-action="product-delete" class="danger" id="product-delete">この商品を削除</button>
+        <span class="spacer"></span>
+        <button value="ok" class="primary">保存</button>
+        <button value="cancel" formnovalidate>キャンセル</button>
+      </div>
+    </form>
+    <datalist id="category-options"></datalist>
+  </dialog>
+
+  <!-- 棚割新規作成 -->
+  <dialog id="pg-dialog">
+    <form method="dialog" id="pg-form">
+      <h3>棚割を新規作成</h3>
+      <div class="form-grid">
+        <label class="span2">棚割名 <span class="req">*</span><input name="name" required value="新しい棚割"></label>
+        <label class="span2">店舗・売場<input name="store" placeholder="例：〇〇店 飲料"></label>
+        <label>本数（ゴンドラ）<input name="bays" type="number" min="1" max="40" value="3" required></label>
+        <label>段数（1本あたり）<input name="shelves" type="number" min="1" max="15" value="5" required></label>
+        <label>幅 (mm)<input name="width" type="number" min="100" step="10" value="900" required></label>
+        <label>高さ (mm)<input name="height" type="number" min="300" step="10" value="1800" required></label>
+        <label>奥行 (mm)<input name="depth" type="number" min="100" step="10" value="450" required></label>
+        <label>ベース高 (mm)<input name="base" type="number" min="0" step="10" value="100" required></label>
+      </div>
+      <div class="dialog-actions">
+        <span class="spacer"></span>
+        <button value="ok" class="primary">作成</button>
+        <button value="cancel" formnovalidate>キャンセル</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="js/util.js"></script>
+  <script src="js/store.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
