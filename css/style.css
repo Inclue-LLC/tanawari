@@ -122,7 +122,7 @@ kbd {
 .sidebar { border-left: 1px solid var(--line); display: flex; flex-direction: column; }
 .leftbar { border-right: 1px solid var(--line); display: flex; flex-direction: column; }
 .inspector { padding: 12px 14px 24px; border-top: 1px solid var(--line); }
-.workspace { position: relative; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.workspace { position: relative; min-width: 0; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
 
 /* ---------- パーツ（左） ---------- */
 .parts { padding: 12px 12px 4px; transition: background .15s; }
@@ -174,12 +174,12 @@ label.inline select { color: var(--text); }
 
 /* ---------- 棚割図（パネル什器） ---------- */
 .canvas {
-  flex: 1; overflow: auto; padding: 24px 40px 40px; position: relative;
+  flex: 1; min-height: 0; overflow: auto; padding: 24px 40px 160px; position: relative; overscroll-behavior: contain;
   background-color: #eceef1;
   background-image: radial-gradient(#d6d9de 1px, transparent 1px);
   background-size: 16px 16px;
 }
-.panels { display: flex; align-items: flex-end; gap: 0; width: max-content; min-height: calc(100% - 4px); }
+.panels { display: flex; align-items: flex-end; gap: 0; width: max-content; }
 /* パネルどうしの間は少し空ける。左側は「棚板」「フックバー」の表示の分 */
 .panel { flex: none; display: flex; flex-direction: column; margin-left: 76px; margin-right: 24px; }
 .panel-head {
