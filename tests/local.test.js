@@ -44,6 +44,15 @@ const { ROOT, chromium, check, finish, newPage, fixture } = require('./helpers')
   await page.locator('.product').first().dragTo(body, { targetPosition: at(y2 + 40) });
   await page.waitForTimeout(150);
   check('商品を棚板にドラッグで配置', (await page.textContent('#inspector h3')).includes(`棚板（${y2}mm）`));
+  const x1 = Number(await page.inputValue('input[data-field="item.x"]'));
+  check('ドロップした位置に置かれる（左に詰めない）', x1 > 300 && x1 < 500, `左から ${x1}mm`);
+  await page.keyboard.press('ArrowLeft');
+  await page.waitForTimeout(100);
+  check('← キーで 10mm 左へ', Number(await page.inputValue('input[data-field="item.x"]')) === x1 - 10);
+  check('サンプルの商品は間を空けて並ぶ', await page.evaluate(() => {
+    const items = [...document.querySelectorAll('.panel')[1].querySelectorAll('.item')].map((e) => e.getBoundingClientRect());
+    return items.some((r, i) => i && Math.abs(r.top - items[i - 1].top) < 2 && r.left - items[i - 1].right > 3);
+  }));
   await page.keyboard.press('+');
   await page.waitForTimeout(100);
   check('+ キーでフェイスが増える', (await page.inputValue('input[data-field="item.facings"]')) === '2');

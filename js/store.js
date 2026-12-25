@@ -72,7 +72,19 @@ const Store = (() => {
 
   const sortParts = (panel) => { panel.parts.sort((a, b) => b.y - a.y); return panel; };
 
-  const makeItem = (productId, facings = 1, stack = 1) => ({ id: U.uid(), productId, facings, stack });
+  const makeItem = (productId, facings = 1, stack = 1, x = null) => ({ id: U.uid(), productId, facings, stack, x });
+
+  /** 商品を同じ間隔で並べる（両端と商品の間を同じだけ空ける）。widthOf(item) は 1 件の占有幅 */
+  function spreadItems(part, widthOf, panelWidth) {
+    const ws = part.items.map(widthOf);
+    const total = ws.reduce((a, b) => a + b, 0);
+    const gap = Math.max(0, (panelWidth - total) / (part.items.length + 1));
+    let x = gap;
+    part.items.forEach((it, i) => {
+      it.x = Math.max(0, Math.round(x / 5) * 5);
+      x += ws[i] + gap;
+    });
+  }
 
   function normalizeProduct(p = {}) {
     const pos = (v, d) => { const n = U.num(v, d); return n > 0 ? n : d; };
@@ -103,6 +115,8 @@ const Store = (() => {
     const n = (v, d) => U.clamp(Math.round(U.num(v, d)), 1, 99);
     return (Array.isArray(items) ? items : []).map((i) => ({
       id: String(i.id || U.uid()), productId: String(i.productId || ''), facings: n(i.facings, 1), stack: n(i.stack, 1),
+      // 左端からの位置（mm）。null は「前の商品の右隣」（以前のデータ）
+      x: i.x === null || i.x === undefined || i.x === '' || !Number.isFinite(Number(i.x)) ? null : U.clamp(Math.round(Number(i.x)), 0, 3000),
     }));
   }
 
@@ -219,6 +233,8 @@ const Store = (() => {
       panel.parts = parts.map(([type, y, list]) => {
         const part = makePart(type, y);
         part.items = list.map(([k, f, st = 1]) => makeItem(by[k], f, st));
+        // 実際の売場のように、商品の間を少し空けて並べる
+        spreadItems(part, (it) => products.find((p) => p.id === it.productId).width * it.facings, panel.width);
         return part;
       });
       sortParts(panel);
@@ -226,19 +242,19 @@ const Store = (() => {
     // 商品名を下に表示するので、段の間は商品の高さ＋名前の分を空けている
     build(pg.panels[0], 'ほしぞらパレット', [
       ['hook', 1450, [['アクリルキーホルダー:ルナ', 2], ['アクリルキーホルダー:ソラ', 2], ['アクリルキーホルダー:ヒナタ', 2],
-        ['ステッカー:ルナ', 2], ['ステッカー:ソラ', 2], ['ステッカー:ヒナタ', 2]]],
-      ['hook', 1225, [['アクリルスタンド:ルナ', 3], ['アクリルスタンド:ソラ', 3], ['アクリルスタンド:ヒナタ', 3]]],
+        ['ステッカー:ルナ', 1], ['ステッカー:ソラ', 1], ['ステッカー:ヒナタ', 1]]],
+      ['hook', 1225, [['アクリルスタンド:ルナ', 2], ['アクリルスタンド:ソラ', 2], ['アクリルスタンド:ヒナタ', 2]]],
       ['hook', 975, [['缶バッジ:全6種', 6]]],
-      ['shelf', 575, [['トレーディングBOX:10個入', 4]]],
-      ['shelf', 300, [['ぬいぐるみ:ルナ', 3], ['ぬいぐるみ:ソラ', 3]]],
+      ['shelf', 575, [['トレーディングBOX:10個入', 3]]],
+      ['shelf', 300, [['ぬいぐるみ:ルナ', 2], ['ぬいぐるみ:ソラ', 2]]],
       ['shelf', 100, [['トレーディングBOX:10個入', 2]]],
     ]);
     build(pg.panels[1], 'もりのもふもふ', [
       ['hook', 1450, [['アクリルキーホルダー:くまお', 3], ['アクリルキーホルダー:うさこ', 3], ['缶バッジ:全5種', 4]]],
       ['hook', 1225, [['ラバーストラップ:くまお', 3], ['ラバーストラップ:うさこ', 3]]],
-      ['hook', 1000, [['マスコット:くまお', 4], ['マスコット:うさこ', 4]]],
+      ['hook', 1000, [['マスコット:くまお', 3], ['マスコット:うさこ', 3]]],
       ['shelf', 400, [['ミニタオル:くまお', 2], ['ミニタオル:うさこ', 2]]],
-      ['shelf', 100, [['ぬいぐるみ:くまお', 3], ['ぬいぐるみ:うさこ', 3]]],
+      ['shelf', 100, [['ぬいぐるみ:くまお', 2], ['ぬいぐるみ:うさこ', 2]]],
     ]);
     return { products, planograms: [pg] };
   }
@@ -400,7 +416,7 @@ const Store = (() => {
     canRedo: () => redoStack.length > 0,
     clearHistory: () => { undoStack = []; redoStack = []; },
     subscribe: (fn) => listeners.push(fn),
-    makePart, makePanel, makePlanogram, makeItem, sortParts, snap, GEO, normalizeProduct, normalizePlanogram, sampleData,
+    makePart, makePanel, makePlanogram, makeItem, spreadItems, sortParts, snap, GEO, normalizeProduct, normalizePlanogram, sampleData,
     KINDS, SALES, LocalBackend, LOCAL_KEY,
   };
 })();
