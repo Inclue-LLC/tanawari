@@ -292,7 +292,7 @@
       const cls = ['part', part.type, selected ? 'selected' : '', stats.bad.has(part.id) ? 'bad' : ''].filter(Boolean).join(' ');
       return `<div class="${cls}" draggable="true" data-part="${esc(part.id)}" title="${partName(part)}　床から ${fmt(part.y)}mm（ドラッグで上下に移動）"
           style="top:${top}px;left:${G.POST * s - 3}px;width:${panel.width * s + 6}px;height:${Math.max(thick(part) * s, 4)}px"></div>
-        <div class="part-tag ${over > 0 ? 'over' : ''} ${selected ? 'selected' : ''}" data-part="${esc(part.id)}" style="top:${top}px">${fmt(part.y)}${over > 0 ? `<b>+${fmt(over)}</b>` : ''}</div>
+        <div class="part-tag ${over > 0 ? 'over' : ''} ${selected ? 'selected' : ''}" data-part="${esc(part.id)}" style="top:${top}px"><span class="kind">${partName(part)}</span>${fmt(part.y)}mm${over > 0 ? `<b>+${fmt(over)}</b>` : ''}</div>
         ${layout(part, map).map((L) => itemHTML(L, part, panel, s, stats)).join('')}`;
     }).join('');
     const selected = sel.type === 'panel' && sel.id === panel.id;
@@ -1074,7 +1074,7 @@
     const maxH = Math.max(...pg.panels.map((p) => p.height));
     const r = el.canvas.getBoundingClientRect();
     // パネルごとの余白（高さ表示・間隔）と、見出し・床・追加ボタンの分を差し引く
-    zoomTo(Math.min((r.width - 110 - pg.panels.length * 64) / totalW, (r.height - 100) / maxH));
+    zoomTo(Math.min((r.width - 170 - pg.panels.length * 100) / totalW, (r.height - 100) / maxH));
   }
 
   // ---------- 画像で保存（お店に送る棚割図。パネル 1 台ごとに 1 枚） ----------
@@ -1118,9 +1118,10 @@
     const M = 50;
     const headH = 96;
     const panelW = (panel.width + G.POST * 2) * k;
-    const W = Math.max(panelW + M * 2 + 60, 640);
+    const LABEL = 110; // 左側の「棚板」「フックバー」表示の幅
+    const W = Math.max(panelW + M * 2 + LABEL, 640);
     const H = headH + panel.height * k + 40 + M;
-    const ox = (W - panelW) / 2;
+    const ox = Math.max(M + LABEL, (W - panelW) / 2);
     const floorY = headH + panel.height * k;
     const X = (mm) => ox + (G.POST + mm) * k; // 内寸の左端からの mm → px
     const Y = (mm) => floorY - mm * k; // 床からの mm → px
@@ -1186,6 +1187,17 @@
       ctx.fillRect(ox + G.POST * k - 3, Y(part.y), panel.width * k + 6, thick(part) * k);
       ctx.strokeStyle = hook ? '#aab1b9' : '#cfb488';
       ctx.strokeRect(ox + G.POST * k - 2.5, Y(part.y) + 0.5, panel.width * k + 5, thick(part) * k - 1);
+      // 左側に種類と高さ
+      ctx.textBaseline = 'middle';
+      ctx.textAlign = 'right';
+      ctx.fillStyle = '#333';
+      ctx.font = `bold 14px ${FONT}`;
+      ctx.fillText(partName(part), ox - 10, Y(part.y) + thick(part) * k / 2 - 8);
+      ctx.fillStyle = '#777';
+      ctx.font = `12px ${FONT}`;
+      ctx.fillText(`床から ${fmt(part.y)}mm`, ox - 10, Y(part.y) + thick(part) * k / 2 + 9);
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
       lays[ki].forEach((L) => {
         const img = L.p ? imgs.get(L.p.image) : null;
         if (L.p?.image && !img) missing++;
