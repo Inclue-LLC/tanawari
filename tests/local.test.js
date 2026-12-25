@@ -16,6 +16,16 @@ const { ROOT, chromium, check, finish, newPage, fixture } = require('./helpers')
   check('サンプルの画像がパネルに表示される', (await page.locator('.item.has-image').count()) > 10);
   check('商品名が画像の下に表示される', (await page.locator('.item-name').count()) === (await page.locator('.item').count()));
   check('サンプルに警告がない', (await page.textContent('#statusbar')).includes('問題なし'));
+  check('縦横比が寸法どおりのサンプル画像には枠が出ない', (await page.locator('.item.framed').count()) === 0);
+
+  await page.locator('.panel').first().locator('.item').first().click();
+  await page.waitForTimeout(100);
+  const f0 = await page.inputValue('input[data-field="item.facings"]');
+  await page.keyboard.press('+');
+  await page.waitForTimeout(150);
+  check('右隣の商品の場所に届くときはフェイスを増やせない',
+    (await page.inputValue('input[data-field="item.facings"]')) === f0 && (await page.textContent('#toast')).includes('増やせません'));
+  await page.keyboard.press('Escape');
 
   const scale = Number(await page.inputValue('#zoom'));
   const body = page.locator('.panel-body').first();
@@ -115,6 +125,25 @@ const { ROOT, chromium, check, finish, newPage, fixture } = require('./helpers')
   await page.click('#product-form button.primary');
   await page.waitForTimeout(200);
   check('商品が追加される', (await page.textContent('#product-count')).startsWith('26'));
+  // 画像 300×450（2:3）と寸法 90×150（3:5）は縦横比が違う → 寸法の枠を表示
+  const body1 = page.locator('.panel-body').first();
+  const b1 = await body1.boundingBox();
+  await page.locator('.product', { hasText: 'テスト アクスタ' }).dragTo(body1, { targetPosition: { x: b1.width - 40, y: (1500 - 900) * scale } });
+  await page.waitForTimeout(400);
+  check('画像の縦横比が寸法と違う商品は寸法の枠を表示', (await page.locator('.item.framed').count()) === 1);
+  const before = await page.locator('.item').count();
+  await page.locator('.product', { hasText: 'テスト アクスタ' }).dragTo(page.locator('.item.framed'));
+  await page.waitForTimeout(200);
+  const hit = await page.evaluate(() => {
+    const els = [...document.querySelectorAll('.item.hang')]; // 同じフックバー（上端がそろう）の商品どうしで確認
+    const boxes = els.map((e) => e.getBoundingClientRect());
+    const out = [];
+    boxes.forEach((a, i) => boxes.forEach((b, j) => {
+      if (i < j && Math.abs(a.top - b.top) < 1 && !(a.right <= b.left + 0.5 || b.right <= a.left + 0.5 || a.bottom <= b.top + 0.5 || b.bottom <= a.top + 0.5)) out.push(`${els[i].title.split('\n')[0]} / ${els[j].title.split('\n')[0]}`);
+    }));
+    return out;
+  });
+  check('枠の場所には他の商品を置けない（隣に付ける）', hit.length === 0 && (await page.locator('.item').count()) >= before, hit.join('; '));
 
   const [fc2] = await Promise.all([page.waitForEvent('filechooser'), page.click('[data-action=images-bulk]')]);
   await fc2.setFiles([fixture('2000000000015.png'), fixture('nomatch.png')]);

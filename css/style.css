@@ -179,7 +179,9 @@ label.inline select { color: var(--text); }
   white-space: nowrap; color: #374151; background: rgba(255,255,255,.7); border: 1px solid transparent;
 }
 .panel-head .pname-text { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.panel-head small { color: var(--muted); }
+.panel-head small { color: var(--muted); overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.panel-head b { flex: none; }
+.panel-head .icon-btn { flex: none; }
 .panel-head:hover { border-color: var(--line-strong); }
 .panel.selected .panel-head { background: var(--accent); color: #fff; }
 .panel.selected .panel-head small { color: rgba(255,255,255,.85); }
@@ -233,7 +235,9 @@ label.inline select { color: var(--text); }
   position: relative; border: 1px solid rgba(0,0,0,.28); background-color: var(--c); background-repeat: no-repeat;
 }
 /* 画像は入力寸法の枠の中に縦横比のまま収める（引き伸ばさない） */
-.item.has-image .cell { background-color: rgba(255,255,255,.35); background-image: var(--img); background-size: contain; border-color: rgba(0,0,0,.15); }
+.item.has-image .cell { background-color: transparent; background-image: var(--img); background-size: contain; border-color: transparent; }
+/* 画像の縦横比が寸法と違うときは、寸法どおりの枠（商品の場所）を表示する。確認用で、画像で保存では出さない */
+.item.framed .cell { background-color: rgba(255,255,255,.55); border: 1px dashed #7c8591; }
 .item.stand .cell { background-position: center bottom; }
 .item.hang .cell { background-position: center top; }
 .item.hang .cell::before { content: ""; position: absolute; left: 50%; top: -3px; width: 2px; height: 6px; margin-left: -1px; background: #8a9098; }
@@ -264,6 +268,8 @@ label.inline select { color: var(--text); }
   box-shadow: 0 0 0 2px rgba(37,99,235,.25);
 }
 .drop-indicator.box { background: rgba(37,99,235,.12); border: 2px dashed var(--accent); box-shadow: none; border-radius: 3px; }
+.drop-indicator.box.blocked { background: rgba(217,45,32,.1); border-color: var(--bad); }
+.drop-indicator.box.blocked span { background: var(--bad); }
 .drop-indicator.box span { left: 50%; top: auto; bottom: 100%; transform: translate(-50%, -4px); }
 .drag-ghost { position: fixed; left: -2000px; top: 0; background: center / contain no-repeat; border-radius: 2px; pointer-events: none; }
 .drop-indicator span {

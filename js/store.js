@@ -172,7 +172,7 @@ const Store = (() => {
     const k = Math.min(1, H / 140);
     const cy = H * 0.42;
     const r = 25 * k;
-    const svg = `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 ${H}'>`
+    const svg = `<svg xmlns='http://www.w3.org/2000/svg' width='100' height='${H}' viewBox='0 0 100 ${H}'>`
       + `<rect width='100' height='${H}' rx='8' fill='${color}'/>`
       + `<rect x='6' y='${10 * k + 4}' width='88' height='${H - 10 * k - 10}' rx='6' fill='#fff' fill-opacity='.45'/>`
       + `<circle cx='50' cy='${7 * k}' r='${3.5 * k}' fill='#fff'/>`

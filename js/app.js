@@ -108,7 +108,39 @@
     });
   }
   const overlaps = (a1, a2, b1, b2) => a1 < b2 && b1 < a2;
+  // 画像の実際の縦横比（読み込み後に再描画）
+  const imgSizes = new Map();
+  function imageSize(src) {
+    const v = imgSizes.get(src);
+    if (v) return v === 'loading' ? null : v;
+    imgSizes.set(src, 'loading');
+    const im = new Image();
+    im.onload = () => { imgSizes.set(src, { w: im.naturalWidth, h: im.naturalHeight }); scheduleRender(); };
+    im.onerror = () => imgSizes.set(src, { w: 0, h: 0 });
+    im.src = src;
+    return null;
+  }
+  /** 画像の縦横比が入力された寸法と 3% 以上違うか */
+  function aspectMismatch(p) {
+    const src = p && Images.url(p.image);
+    const sz = src && imageSize(src);
+    if (!sz || !sz.w || !sz.h || !(p.width > 0) || !(p.height > 0)) return false;
+    return Math.abs(sz.w / sz.h - p.width / p.height) / (p.width / p.height) > 0.03;
+  }
+
   const X_STEP = 5; // 商品の左右位置の単位（mm）
+  /**
+   * 幅 w の商品を x 付近に置けるいちばん近い位置。others は同じ段の他の商品の layout。
+   * 商品の場所（入力寸法の枠）には重ねない。置けなければ null。maxShift を超えて動かす場合も null
+   */
+  function freeSpot(others, w, x, W, maxShift = Infinity) {
+    const ok = (v) => v >= 0 && v + w <= W && !others.some((M) => overlaps(v, v + w, M.x, M.x + M.w));
+    const start = U.clamp(x, 0, Math.max(0, W - w));
+    if (ok(start)) return start;
+    const cands = [0, W - w, ...others.flatMap((M) => [M.x - w, M.x + M.w])].filter(ok)
+      .sort((a, b) => Math.abs(a - start) - Math.abs(b - start));
+    return cands.length && Math.abs(cands[0] - start) <= maxShift ? cands[0] : null;
+  }
   const snapX = (x) => Math.round(x / X_STEP) * X_STEP;
   /** 位置が未設定の商品にも位置を書き込み、左から順に並べ替える */
   function fixPositions(part, map) {
@@ -259,6 +291,7 @@
       L.x + L.w > panel.width ? 'overflow' : '',
       !p ? 'missing' : '',
       src ? 'has-image' : '',
+      aspectMismatch(p) ? 'framed' : '',
       ui.highlight && p && ui.highlight === p.id ? 'highlight' : '',
       ui.highlight && (!p || ui.highlight !== p.id) ? 'dim' : '',
     ].filter(Boolean).join(' ');
@@ -268,6 +301,7 @@
           ? `${it.facings}フェイス × 掛け数${depthCount(p, part)} = ${qty(it, p, part)}個`
           : `${it.facings}フェイス × ${it.stack}段積み × 奥${depthCount(p, part)}列 = ${qty(it, p, part)}個`)
       : '商品マスタにない商品';
+    const frameNote = aspectMismatch(p) ? '\n（画像の縦横比が寸法と違うため、寸法の枠を表示しています。枠の中には他の商品を置けません）' : '';
     const color = p ? colorOf(p) : '#bbb';
     const style = `left:${(G.POST + L.x) * s}px;top:${(panel.height - L.top) * s}px;`
       + `grid-template-columns:repeat(${L.cols},${L.cw * s}px);grid-auto-rows:${L.ch * s}px;--c:${color};`
@@ -276,7 +310,7 @@
     // 商品名は画像の下（棚板の商品は棚板の下）
     const nameTop = (panel.height - (hook ? L.bottom : part.y - G.SHELF_T)) * s + 2;
     const name = `<div class="item-name ${cls.includes('dim') ? 'dim' : ''}" data-item="${esc(it.id)}" style="left:${(G.POST + L.x) * s}px;top:${nameTop}px;width:${L.w * s}px">${esc(p ? p.name : '不明な商品')}</div>`;
-    return `<div class="${cls}" draggable="true" data-item="${esc(it.id)}" title="${esc(title)}" style="${esc(style)}">${cells}</div>${name}`;
+    return `<div class="${cls}" draggable="true" data-item="${esc(it.id)}" title="${esc(title + frameNote)}" style="${esc(style)}">${cells}</div>${name}`;
   }
 
   function panelHTML(panel, pi, map, stats) {
@@ -298,7 +332,7 @@
     const selected = sel.type === 'panel' && sel.id === panel.id;
     const hole = Math.max(G.PITCH * s, 4);
     return `<div class="panel ${selected ? 'selected' : ''}" data-panel="${esc(panel.id)}">
-      <div class="panel-head" data-panel-head="${esc(panel.id)}" title="クリックでパネルのサイズを変更">
+      <div class="panel-head" data-panel-head="${esc(panel.id)}" title="クリックでパネルのサイズを変更" style="width:${Math.max(W, 120)}px">
         <b>パネル${pi + 1}</b> <span class="pname-text">${esc(panel.name)}</span><small>W${fmt(panel.width)}×H${fmt(panel.height)}</small>
         <button class="icon-btn" data-action="panel-image" data-panel-id="${esc(panel.id)}" title="このパネルを画像（PNG）で保存">⬇ 画像</button>
       </div>
@@ -523,7 +557,16 @@
   const select = (selection) => { ui.selection = selection; scheduleRender(); };
 
   /** 左右は dx × mm だけ動かす。上下は上・下の棚板／フックバーへ同じ位置のまま移す */
+  /** 左右に動かせる範囲：左右の商品の場所（入力寸法の枠）とパネルの端の間 */
+  function slideRange(part, item, w, W, map) {
+    const lay = layout(part, map).filter((L) => L.it !== item);
+    const lo = Math.max(0, ...lay.filter((L) => L.x + L.w <= item.x).map((L) => L.x + L.w));
+    const hi = Math.min(W, ...lay.filter((L) => L.x >= item.x + w).map((L) => L.x)) - w;
+    return hi >= lo ? [lo, hi] : [0, Math.max(0, W - w)];
+  }
+
   function moveItem(itemId, dx, dy) {
+    let blockedMsg = '';
     Store.commit(() => {
       const loc = locateItem(plan(), itemId);
       if (!loc) return;
@@ -532,17 +575,24 @@
       fixPositions(part, map);
       const w = (map.get(item.productId)?.width || 60) * item.facings;
       if (dx) {
-        item.x = U.clamp(snapX(item.x + dx), 0, Math.max(0, panel.width - w));
+        const [lo, hi] = slideRange(part, item, w, panel.width, map);
+        const x = U.clamp(snapX(item.x + dx), lo, hi);
+        if (x === item.x) { blockedMsg = '隣の商品の場所があるため、これ以上動かせません'; return; }
+        item.x = x;
         part.items.sort((a, b) => a.x - b.x);
       } else if (dy) {
         const target = panel.parts[panel.parts.indexOf(part) + dy];
         if (!target) return;
+        const spot = freeSpot(layout(target, map), w, item.x, panel.width);
+        if (spot === null) { blockedMsg = `${dy < 0 ? '上' : '下'}の段に置ける場所がありません`; return; }
         fixPositions(target, map);
         part.items.splice(part.items.indexOf(item), 1);
+        item.x = spot;
         target.items.push(item);
         target.items.sort((a, b) => a.x - b.x);
       }
     });
+    if (blockedMsg) toast(blockedMsg);
   }
 
   function deleteItem(itemId) {
@@ -627,6 +677,7 @@
       if (sel?.type === 'part') movePart(sel.id, U.num(raw, locatePart(pg, sel.id)?.part.y));
       return;
     }
+    let blockedMsg = '';
     Store.commit(() => {
       const g = plan();
       if (scope === 'pg') {
@@ -638,8 +689,21 @@
           const map = productMap();
           fixPositions(loc.part, map);
           const w = (map.get(loc.item.productId)?.width || 60) * loc.item.facings;
-          loc.item.x = U.clamp(Math.round(U.num(raw, loc.item.x)), 0, Math.max(0, loc.panel.width - w));
+          const [lo, hi] = slideRange(loc.part, loc.item, w, loc.panel.width, map);
+          loc.item.x = U.clamp(Math.round(U.num(raw, loc.item.x)), lo, hi);
           loc.part.items.sort((a, b) => a.x - b.x);
+        } else if (key === 'facings') {
+          const map = productMap();
+          fixPositions(loc.part, map);
+          const next = numeric(loc.item.facings);
+          const cw = map.get(loc.item.productId)?.width || 60;
+          const [, hi] = slideRange(loc.part, loc.item, cw * loc.item.facings, loc.panel.width, map);
+          const limit = hi + cw * loc.item.facings; // 右隣の商品の場所（またはパネルの端）
+          if (next > loc.item.facings && loc.item.x + cw * next > limit) {
+            blockedMsg = '右隣の商品の場所（またはパネルの端）に届くため、フェイスを増やせません';
+            return;
+          }
+          loc.item.facings = next;
         } else loc.item[key] = numeric(loc.item[key]);
       } else if (scope === 'part' && sel?.type === 'part') {
         const loc = locatePart(g, sel.id);
@@ -649,6 +713,7 @@
         if (loc) loc.panel[key] = key === 'name' ? String(raw) : numeric(loc.panel[key]);
       }
     });
+    if (blockedMsg) toast(blockedMsg);
     scheduleRender();
   }
 
@@ -1222,8 +1287,10 @@
               ctx.fillStyle = color;
               ctx.fillRect(cx, cy, cw, ch);
             }
-            ctx.strokeStyle = 'rgba(0,0,0,.25)';
-            ctx.strokeRect(cx + 0.5, cy + 0.5, cw - 1, ch - 1);
+            if (!img) { // 画像がない商品だけ枠を描く（寸法の枠は確認用なので画像では出さない）
+              ctx.strokeStyle = 'rgba(0,0,0,.25)';
+              ctx.strokeRect(cx + 0.5, cy + 0.5, cw - 1, ch - 1);
+            }
           }
         }
         // 商品名（画像の下）
@@ -1466,15 +1533,11 @@
     const { w, h } = dragSize(part, map);
     const W = at.panel.width;
     const others = best.lay.filter((L) => !(drag.type === 'item' && L.it.id === drag.itemId));
-    const free = (x) => x >= 0 && x + w <= W && !others.some((M) => overlaps(x, x + w, M.x, M.x + M.w));
     const grab = drag.type === 'item' ? drag.grab : w / 2;
-    let x = U.clamp(snapX(at.x - grab), 0, Math.max(0, W - w));
-    if (!free(x)) {
-      const cands = others.flatMap((M) => [M.x - w, M.x + M.w]).filter(free).sort((a, b) => Math.abs(a - x) - Math.abs(b - x));
-      if (cands.length && Math.abs(cands[0] - x) <= w) x = cands[0];
-    }
+    const want = U.clamp(snapX(at.x - grab), 0, Math.max(0, W - w));
+    const spot = freeSpot(others, w, want, W, w);
     const bottom = isHook(part) ? part.y - G.BAR_T - h : part.y;
-    return { at, part, x, w, h, lo: bottom, hi: bottom + h };
+    return { at, part, x: spot ?? want, blocked: spot === null, w, h, lo: bottom, hi: bottom + h };
   }
 
   function showIndicator(box, label = '', horizontal = false, frame = false) {
@@ -1501,10 +1564,12 @@
     }
     const t = itemTarget(e);
     if (!t) { el.indicator.hidden = true; return; }
+    el.indicator.classList.toggle('blocked', t.blocked);
+    showIndicator({ left: t.at.r.left + (G.POST + t.x) * s, top: t.at.r.top + (t.at.panel.height - t.hi) * s, width: t.w * s, height: (t.hi - t.lo) * s },
+      t.blocked ? 'ここには置けません' : `左から ${fmt(t.x)}mm`, false, true);
+    if (t.blocked) return; // ドロップさせない
     e.preventDefault();
     e.dataTransfer.dropEffect = drag.type === 'product' ? 'copy' : 'move';
-    showIndicator({ left: t.at.r.left + (G.POST + t.x) * s, top: t.at.r.top + (t.at.panel.height - t.hi) * s, width: t.w * s, height: (t.hi - t.lo) * s },
-      `左から ${fmt(t.x)}mm`, false, true);
   }
 
   function onCanvasDrop(e) {
@@ -1532,7 +1597,7 @@
       return;
     }
     const t = itemTarget(e);
-    if (!t) return;
+    if (!t || t.blocked) return;
     e.preventDefault();
     let selectId = null;
     Store.commit(() => {
