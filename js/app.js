@@ -1124,7 +1124,7 @@
     const k = 1; // 1mm = 1px（さらに 2 倍の解像度で出力）
     const DPR = 2;
     const M = 50;
-    const headH = 96;
+    const headH = 40; // 上の余白（タイトルなどは描かない）
     const panelW = (panel.width + G.POST * 2) * k;
     const LABEL = 110; // 左側の「棚板」「フックバー」表示の幅
     const W = Math.max(panelW + M * 2 + LABEL, 640);
@@ -1142,14 +1142,7 @@
     ctx.fillStyle = '#fff';
     ctx.fillRect(0, 0, W, H);
 
-    // 見出し
-    ctx.fillStyle = '#222';
     ctx.textBaseline = 'top';
-    ctx.font = `bold 24px ${FONT}`;
-    ctx.fillText(wrapText(ctx, `${pg.name}　パネル${pi + 1}`, W - M * 2, 1)[0], M, 22);
-    ctx.font = `14px ${FONT}`;
-    ctx.fillStyle = '#555';
-    ctx.fillText([`W${fmt(panel.width)}×H${fmt(panel.height)}mm`, `${U.dateTime(pg.updatedAt)} 更新`].filter(Boolean).join('　／　'), M, 58);
 
     // 什器
     const top = Y(panel.height);
