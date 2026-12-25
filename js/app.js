@@ -249,7 +249,7 @@
   function renderHeader(pg) {
     const list = Store.sortedPlanograms();
     el.pgSelect.innerHTML = list.length
-      ? list.map((p) => `<option value="${esc(p.id)}" ${pg && p.id === pg.id ? 'selected' : ''}>${esc(p.name)}${p.store ? `（${esc(p.store)}）` : ''}</option>`).join('')
+      ? list.map((p) => `<option value="${esc(p.id)}" ${pg && p.id === pg.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')
       : '<option value="">（棚割がありません）</option>';
     $$('[data-pg-field]').forEach((f) => {
       f.disabled = !pg;
@@ -263,7 +263,7 @@
     $$('[data-action="pg-duplicate"], [data-action="pg-delete"], [data-action="export-json"], [data-action="export-images"]')
       .forEach((b) => { b.disabled = !pg; });
     el.zoom.value = ui.scale;
-    el.printTitle.textContent = pg ? `${pg.name}${pg.store ? ' ／ ' + pg.store : ''}　（${U.dateTime(pg.updatedAt)} 更新）` : '';
+    el.printTitle.textContent = pg ? `${pg.name}　（${U.dateTime(pg.updatedAt)} 更新）` : '';
     document.title = pg ? `${pg.name} - 棚割作成ツール` : '棚割作成ツール';
   }
 
@@ -1206,7 +1206,7 @@
     ctx.fillText(wrapText(ctx, `${pg.name}　パネル${pi + 1}${panel.name ? `：${panel.name}` : ''}`, W - M * 2, 1)[0], M, 22);
     ctx.font = `14px ${FONT}`;
     ctx.fillStyle = '#555';
-    ctx.fillText([pg.store, `W${fmt(panel.width)}×H${fmt(panel.height)}mm`, `${U.dateTime(pg.updatedAt)} 更新`].filter(Boolean).join('　／　'), M, 58);
+    ctx.fillText([`W${fmt(panel.width)}×H${fmt(panel.height)}mm`, `${U.dateTime(pg.updatedAt)} 更新`].filter(Boolean).join('　／　'), M, 58);
 
     // 什器
     const top = Y(panel.height);
@@ -1836,7 +1836,6 @@
       const d = Object.fromEntries(new FormData(el.pgForm).entries());
       const opts = {
         name: String(d.name).trim() || '新しい棚割',
-        store: String(d.store || '').trim(),
         panels: U.clamp(Math.round(U.num(d.panels, 1)), 1, 30),
         width: U.clamp(Math.round(U.num(d.width, 900)), 300, 3000),
         height: U.clamp(Math.round(U.num(d.height, 1500)), 600, 3000),

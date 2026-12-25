@@ -10,11 +10,10 @@
   <header class="topbar">
     <div class="brand">棚割</div>
 
-    <!-- 棚割情報（切り替え・名称・店舗・メモ） -->
+    <!-- 棚割情報（切り替え・名称・メモ） -->
     <div class="pg-info">
       <select id="pg-select" title="棚割を切り替え"></select>
       <input id="pg-name" class="inline-input name" data-pg-field="name" placeholder="棚割名" title="棚割名">
-      <input id="pg-store" class="inline-input" data-pg-field="store" placeholder="店舗・売場" title="店舗・売場">
       <div class="memo-wrap">
         <button id="btn-memo" data-action="memo-toggle" class="small" title="メモ">メモ</button>
         <div class="memo-pop" id="memo-pop" hidden>
@@ -181,7 +180,6 @@
       <h3>棚割を新規作成</h3>
       <div class="form-grid">
         <label class="span2">棚割名 <span class="req">*</span><input name="name" required value="新しい棚割"></label>
-        <label class="span2">店舗・売場<input name="store" placeholder="例：〇〇店 グッズ売場"></label>
         <label>パネルの数<input name="panels" type="number" min="1" max="30" value="1" required></label>
         <span></span>
         <label>パネルの幅 (mm)<input name="width" type="number" min="300" max="3000" step="10" value="900" required></label>

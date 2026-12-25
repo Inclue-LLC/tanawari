@@ -94,7 +94,7 @@ kbd {
 /* ---------- 棚割情報（ヘッダー） ---------- */
 .pg-info { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .inline-input { width: 130px; padding: 4px 8px; }
-.inline-input.name { width: 200px; font-weight: 600; }
+.inline-input.name { width: 260px; font-weight: 600; }
 .memo-wrap { position: relative; }
 #btn-memo.has-memo { border-color: var(--accent); color: var(--accent); }
 #btn-memo.has-memo::after { content: "●"; font-size: 8px; vertical-align: top; margin-left: 2px; }
@@ -408,13 +408,13 @@ button.large { padding: 10px 20px; font-size: 14px; }
 @media (max-width: 1400px) {
   .topbar { gap: 8px; padding: 8px 10px; }
   #pg-select { max-width: 170px; }
-  .inline-input.name { width: 150px; }
+  .inline-input.name { width: 220px; }
   .inline-input { width: 100px; }
   .zoom input[type=range] { width: 70px; }
 }
 @media (max-width: 1180px) {
   .brand { display: none; }
   #pg-select { max-width: 130px; }
-  .inline-input.name { width: 120px; }
+  .inline-input.name { width: 170px; }
   .inline-input { width: 80px; }
 }
