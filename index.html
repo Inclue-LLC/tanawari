@@ -37,11 +37,6 @@
       <button data-action="redo" id="btn-redo" title="やり直し (Ctrl+Y)" aria-label="やり直し">↷</button>
     </div>
 
-    <div class="group segmented" role="tablist">
-      <button data-action="view-chart" id="tab-chart" role="tab">棚割図</button>
-      <button data-action="view-table" id="tab-table" role="tab">棚割表</button>
-    </div>
-
     <div class="group zoom">
       <input type="range" id="zoom" min="0.1" max="1.5" step="0.01" title="縮尺（Ctrl + マウスホイールでも変更できます）">
       <button data-action="zoom-fit" class="small" title="全体が収まるように表示">全体</button>
@@ -56,7 +51,6 @@
         <button data-action="export-json">棚割を書き出し (JSON)</button>
         <button data-action="import-json">棚割を読み込み (JSON)</button>
         <button data-action="export-images">棚割図を画像で保存（パネルごと）</button>
-        <button data-action="export-table-csv">棚割表を CSV 出力</button>
         <button data-action="print">印刷 / PDF 保存</button>
         <div class="menu-label">全データ</div>
         <button data-action="backup">全データをバックアップ</button>
@@ -89,7 +83,6 @@
     <section class="workspace">
       <div class="print-title" id="print-title"></div>
       <div id="canvas" class="canvas"></div>
-      <div id="table-view" class="table-view" hidden></div>
     </section>
 
     <!-- 右：商品 -->
@@ -188,7 +181,7 @@
       <h3>棚割を新規作成</h3>
       <div class="form-grid">
         <label class="span2">棚割名 <span class="req">*</span><input name="name" required value="新しい棚割"></label>
-        <label class="span2">店舗・売場<input name="store" placeholder="例：〇〇店 2F グッズ"></label>
+        <label class="span2">店舗・売場<input name="store" placeholder="例：〇〇店 グッズ売場"></label>
         <label>パネルの数<input name="panels" type="number" min="1" max="30" value="1" required></label>
         <span></span>
         <label>パネルの幅 (mm)<input name="width" type="number" min="300" max="3000" step="10" value="900" required></label>

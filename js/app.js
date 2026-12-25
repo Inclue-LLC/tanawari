@@ -11,7 +11,6 @@
   const prefs = (() => { try { return JSON.parse(localStorage.getItem(PREF_KEY)) || {}; } catch { return {}; } })();
   const ui = {
     scale: U.clamp(U.num(prefs.scale, 0.4), 0.1, 1.5),
-    view: prefs.view === 'table' ? 'table' : 'chart',
     selection: null, // { type: 'item' | 'part' | 'panel', id }
     highlight: null, // productId
     search: '',
@@ -20,7 +19,7 @@
     unplaced: false,
   };
   const savePrefs = () => {
-    try { localStorage.setItem(PREF_KEY, JSON.stringify({ scale: ui.scale, view: ui.view })); } catch { /* 保存できない環境では無視 */ }
+    try { localStorage.setItem(PREF_KEY, JSON.stringify({ scale: ui.scale })); } catch { /* 保存できない環境では無視 */ }
   };
 
   let started = false;
@@ -31,7 +30,7 @@
   let cloudStatus = { pending: 0, error: null };
 
   const el = {
-    pgSelect: $('#pg-select'), canvas: $('#canvas'), table: $('#table-view'),
+    pgSelect: $('#pg-select'), canvas: $('#canvas'),
     inspector: $('#inspector'), palette: $('#parts-palette'), productList: $('#product-list'), search: $('#product-search'),
     filterTitle: $('#filter-title'), filterKind: $('#filter-kind'), unplaced: $('#filter-unplaced'),
     status: $('#statusbar'), zoom: $('#zoom'), indicator: $('#drop-indicator'), toast: $('#toast'),
@@ -210,8 +209,7 @@
     renderHeader(pg);
     renderProducts(pg);
     if (!pg) renderEmpty();
-    else if (ui.view === 'chart') renderChart(pg, map, stats);
-    else renderTable(pg, map, stats);
+    else renderChart(pg, map, stats);
     renderInspector(pg, map, stats);
     renderStatus(pg, stats);
   }
@@ -230,12 +228,8 @@
     $('#pg-meta').textContent = pg ? `最終更新 ${U.dateTime(pg.updatedAt)}${pg.updatedBy ? `（${pg.updatedBy}）` : ''}` : '';
     $('#btn-undo').disabled = !Store.canUndo();
     $('#btn-redo').disabled = !Store.canRedo();
-    $('#tab-chart').classList.toggle('active', ui.view === 'chart');
-    $('#tab-table').classList.toggle('active', ui.view === 'table');
-    $$('[data-action="pg-duplicate"], [data-action="pg-delete"], [data-action="export-json"], [data-action="export-table-csv"]')
+    $$('[data-action="pg-duplicate"], [data-action="pg-delete"], [data-action="export-json"], [data-action="export-images"]')
       .forEach((b) => { b.disabled = !pg; });
-    el.canvas.hidden = !!pg && ui.view !== 'chart';
-    el.table.hidden = !pg || ui.view !== 'table';
     el.zoom.value = ui.scale;
     el.printTitle.textContent = pg ? `${pg.name}${pg.store ? ' ／ ' + pg.store : ''}　（${U.dateTime(pg.updatedAt)} 更新）` : '';
     document.title = pg ? `${pg.name} - 棚割作成ツール` : '棚割作成ツール';
@@ -279,11 +273,10 @@
       + `grid-template-columns:repeat(${L.cols},${L.cw * s}px);grid-auto-rows:${L.ch * s}px;--c:${color};`
       + (src ? `--img:url("${U.cssUrl(src)}");` : `--fg:${U.textColor(color)};`);
     const cells = '<span class="cell"></span>'.repeat(L.cols * L.rows);
-    const badge = it.facings > 1 || L.rows > 1 ? `<span class="item-f">${it.facings}F${L.rows > 1 ? `×${L.rows}` : ''}</span>` : '';
     // 商品名は画像の下（棚板の商品は棚板の下）
     const nameTop = (panel.height - (hook ? L.bottom : part.y - G.SHELF_T)) * s + 2;
     const name = `<div class="item-name ${cls.includes('dim') ? 'dim' : ''}" data-item="${esc(it.id)}" style="left:${(G.POST + L.x) * s}px;top:${nameTop}px;width:${L.w * s}px">${esc(p ? p.name : '不明な商品')}</div>`;
-    return `<div class="${cls}" draggable="true" data-item="${esc(it.id)}" title="${esc(title)}" style="${esc(style)}">${cells}${badge}</div>${name}`;
+    return `<div class="${cls}" draggable="true" data-item="${esc(it.id)}" title="${esc(title)}" style="${esc(style)}">${cells}</div>${name}`;
   }
 
   function panelHTML(panel, pi, map, stats) {
@@ -322,58 +315,6 @@
   function renderChart(pg, map, stats) {
     const panels = pg.panels.map((panel, pi) => panelHTML(panel, pi, map, stats)).join('');
     el.canvas.innerHTML = `<div class="panels">${panels}<button class="add-panel" data-action="panel-add-end" title="右にパネルを追加">＋<br>パネル</button></div><div class="floor"></div>`;
-  }
-
-  function renderTable(pg, map, stats) {
-    const rows = [];
-    const byProduct = new Map();
-    const byChara = new Map();
-    eachPart(pg, (part, panel, pi, ki) => part.items.forEach((it, ii) => {
-      const p = map.get(it.productId);
-      const q = qty(it, p, part);
-      rows.push({ pi, ki, ii, it, p, q, part });
-      if (!p) return;
-      const a = byProduct.get(p.id) || { p, faces: 0, units: 0, places: 0 };
-      a.faces += it.facings; a.units += q; a.places += 1;
-      byProduct.set(p.id, a);
-      const key = `${p.title}\u0000${p.character}`;
-      const c = byChara.get(key) || { title: p.title, character: p.character, faces: 0, units: 0, amount: 0, sku: new Set() };
-      c.faces += it.facings; c.units += q; c.amount += q * p.price; c.sku.add(p.id);
-      byChara.set(key, c);
-    }));
-    const body = rows.map(({ pi, ki, ii, it, p, q, part }) => `<tr data-select-item="${esc(it.id)}">
-        <td>${pi + 1}</td><td>${ki + 1}</td><td>${partName(part)}</td><td class="num">${fmt(part.y)}</td><td>${ii + 1}</td>
-        <td class="mono">${esc(p?.jan || '')}</td><td>${p ? esc(p.name) : '<em>不明な商品</em>'}</td>
-        <td>${esc(p?.title || '')}</td><td>${esc(p?.character || '')}</td><td>${esc(p?.kind || '')}</td>
-        <td class="num">${it.facings}</td><td class="num">${stackOf(it, part)}</td><td class="num">${fmt(q)}</td>
-        <td class="num">${fmt(p?.price)}</td><td class="num">${fmt(q * (p?.price || 0))}</td>
-      </tr>`).join('');
-    const totalFaces = stats.faces || 1;
-    const charaRows = [...byChara.values()].sort((a, b) => a.title.localeCompare(b.title, 'ja') || b.faces - a.faces).map((c) => `<tr>
-        <td>${esc(c.title || '（作品未設定）')}</td><td>${esc(c.character || '（集合・ランダム等）')}</td>
-        <td class="num">${c.sku.size}</td><td class="num">${c.faces}</td>
-        <td class="share"><span class="bar" style="width:${(c.faces / totalFaces) * 100}%;background:${U.colorFor(c.title || c.character)}"></span>${((c.faces / totalFaces) * 100).toFixed(1)}%</td>
-        <td class="num">${fmt(c.units)}</td><td class="num">${fmt(c.amount)}</td>
-      </tr>`).join('');
-    const prodRows = [...byProduct.values()].sort((a, b) => b.faces - a.faces).map((a) => `<tr>
-        <td class="mono">${esc(a.p.jan)}</td><td>${esc(a.p.name)}</td><td>${esc(a.p.title)}</td><td>${esc(a.p.character)}</td><td>${esc(a.p.kind)}</td>
-        <td class="num">${a.places}</td><td class="num">${a.faces}</td><td class="num">${fmt(a.units)}</td><td class="num">${fmt(a.units * a.p.price)}</td>
-      </tr>`).join('');
-    el.table.innerHTML = `
-      <h3>作品・キャラクター別の構成</h3>
-      ${charaRows ? `<table class="grid">
-        <thead><tr><th>作品</th><th>キャラクター</th><th>SKU</th><th>フェイス</th><th class="share">フェイス構成比</th><th>陳列量</th><th>陳列金額</th></tr></thead>
-        <tbody>${charaRows}</tbody></table>` : '<p class="empty">まだ商品が配置されていません。</p>'}
-      <h3>配置一覧 <small>（段は上から、位置は左から。行クリックで棚割図の該当商品を選択）</small></h3>
-      ${rows.length ? `<table class="grid">
-        <thead><tr><th>パネル</th><th>段</th><th>種類</th><th>高さmm</th><th>位置</th><th>JAN</th><th>商品名</th><th>作品</th><th>キャラ</th><th>種別</th><th>フェイス</th><th>積段</th><th>陳列量</th><th>売価</th><th>陳列金額</th></tr></thead>
-        <tbody class="clickable">${body}</tbody>
-        <tfoot><tr><td colspan="10">合計</td><td class="num">${stats.faces}</td><td></td><td class="num">${fmt(stats.units)}</td><td></td><td class="num">${fmt(stats.amount)}</td></tr></tfoot>
-      </table>` : '<p class="empty">-</p>'}
-      <h3>商品別集計</h3>
-      ${prodRows ? `<table class="grid">
-        <thead><tr><th>JAN</th><th>商品名</th><th>作品</th><th>キャラ</th><th>種別</th><th>配置箇所</th><th>フェイス計</th><th>陳列量計</th><th>陳列金額</th></tr></thead>
-        <tbody>${prodRows}</tbody></table>` : '<p class="empty">-</p>'}`;
   }
 
   function stepper(field, value, { min = 1, max = 99, step = 1 } = {}) {
@@ -573,7 +514,7 @@
           <div class="psub">${esc([p.character, p.kind, p.sales !== '通常' ? p.sales : ''].filter(Boolean).join('・') || '-')} ／ ${fmt(p.price)}円</div>
           <div class="psub">${esc(p.jan || p.sku || 'JAN 未設定')} ・ ${fmt(p.width)}×${fmt(p.height)}×${fmt(p.depth)}</div>
         </div>
-        ${f ? `<span class="badge" title="この棚割での合計フェイス数">${f}F</span>` : ''}
+        ${f ? `<span class="badge" title="この棚割に配置されています（${f}フェイス）">配置中</span>` : ''}
       </div>`;
     }).join('');
   }
@@ -1120,21 +1061,6 @@
     requestAnimationFrame(() => requestAnimationFrame(zoomFit));
   }
 
-  function exportTableCSV() {
-    const pg = plan();
-    if (!pg) return;
-    const map = productMap();
-    const rows = [['棚割名', '店舗', 'パネル', '段(上から)', '種類', '床からの高さmm', '位置(左から)', '左端からmm', 'JAN', '品番', '商品名', '作品名', 'キャラクター', '商品種別', '販売形態',
-      'フェイス', '積段', '奥行/掛け数', '陳列量', '占有幅mm', '売価', '陳列金額']];
-    eachPart(pg, (part, panel, pi, ki) => layout(part, map).forEach(({ it, x }, ii) => {
-      const p = map.get(it.productId);
-      const q = qty(it, p, part);
-      rows.push([pg.name, pg.store, pi + 1, ki + 1, partName(part), part.y, ii + 1, Math.round(x), p?.jan, p?.sku, p?.name || '不明な商品', p?.title, p?.character, p?.kind, p?.sales,
-        it.facings, stackOf(it, part), depthCount(p, part), q, (p?.width || 0) * it.facings, p?.price, q * (p?.price || 0)]);
-    }));
-    U.download(`棚割表_${U.safeName(pg.name)}_${U.stamp()}.csv`, U.toCSV(rows), 'text/csv');
-  }
-
   function zoomTo(scale) {
     ui.scale = U.clamp(Math.round(scale * 100) / 100, 0.1, 1.5);
     savePrefs();
@@ -1290,7 +1216,7 @@
         }
         // 商品名（画像の下）
         const below = hook ? Y(L.bottom) : Y(part.y - G.SHELF_T);
-        names.push({ x: X(L.x), y: below + 3, w: L.w * k, text: (L.p ? L.p.name : '不明な商品') + (L.it.facings > 1 ? `（${L.it.facings}F）` : '') });
+        names.push({ x: X(L.x), y: below + 3, w: L.w * k, text: L.p ? L.p.name : '不明な商品' });
       });
     });
     // 名前は最後に描き、白地を敷いて読みやすくする
@@ -1382,16 +1308,13 @@
     },
     undo: () => Store.undo(),
     redo: () => Store.redo(),
-    'view-chart': () => { ui.view = 'chart'; savePrefs(); scheduleRender(); },
-    'view-table': () => { ui.view = 'table'; savePrefs(); scheduleRender(); },
     'zoom-fit': zoomFit,
     'export-json': exportPlanogramJSON,
     'import-json': () => importJSONFile('planogram'),
-    'export-table-csv': exportTableCSV,
     'export-images': needPlan(() => exportImages()),
     'panel-image': (btn) => exportImages(btn.dataset.panelId),
     print: needPlan(() => {
-      if (ui.view === 'chart') zoomFit();
+      zoomFit();
       setTimeout(() => window.print(), 150);
     }),
     backup,
@@ -1473,7 +1396,7 @@
       });
       select(null);
     },
-    'show-warnings': () => { ui.selection = null; ui.view = 'chart'; scheduleRender(); },
+    'show-warnings': () => select(null),
   };
 
   // ---------- ドラッグ＆ドロップ ----------
@@ -1688,11 +1611,6 @@
       e.preventDefault();
       zoomTo(ui.scale * (e.deltaY < 0 ? 1.1 : 1 / 1.1));
     }, { passive: false });
-
-    el.table.addEventListener('click', (e) => {
-      const tr = e.target.closest('[data-select-item]');
-      if (tr) { ui.view = 'chart'; savePrefs(); select({ type: 'item', id: tr.dataset.selectItem }); }
-    });
 
     // 左：パーツ一覧と設定
     el.palette.addEventListener('dragstart', (e) => {

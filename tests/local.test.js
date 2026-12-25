@@ -138,10 +138,6 @@ const { ROOT, chromium, check, finish, newPage, fixture } = require('./helpers')
   await page.waitForTimeout(400);
   check('再読み込み後もデータと画像が残る', (await page.textContent('#product-count')).startsWith('26') && (await page.locator('.item.has-image').count()) > 10);
 
-  await page.click('[data-action=view-table]');
-  await page.waitForTimeout(150);
-  check('棚割表に作品・キャラ別構成', (await page.locator('#table-view td.share').count()) > 0);
-
   check('JS エラーなし', errors.length === 0, errors.join(' / '));
   await browser.close();
   finish();

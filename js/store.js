@@ -227,7 +227,7 @@ const Store = (() => {
     }
     add('缶バッジ', null, { title: 'もりのもふもふ', color: '#e6c3a5', label: '全5種', character: '', sales: 'ブラインド', name: 'もりのもふもふ トレーディング缶バッジ（全5種）' });
 
-    const pg = makePlanogram({ name: 'サンプル：キャラクターグッズ パネル什器', store: '本店 2F', panels: 2, width: 900, height: 1500 });
+    const pg = makePlanogram({ name: 'サンプル：キャラクターグッズ パネル什器', store: '本店 グッズ売場', panels: 2, width: 900, height: 1500 });
     const build = (panel, name, parts) => {
       panel.name = name;
       panel.parts = parts.map(([type, y, list]) => {
