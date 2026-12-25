@@ -13,10 +13,11 @@ const Cloud = (() => {
   const cfg = window.TANAWARI_CONFIG || {};
   const isLocalhost = ['localhost', '127.0.0.1'].includes(location.hostname);
   const emulator = isLocalhost && new URLSearchParams(location.search).has('emulator');
-  const firebaseConfig = cfg.firebase || (emulator ? {
+  // エミュレーター接続時はデモ用の設定、ファイルとして直接開いたときはローカルモード
+  const firebaseConfig = emulator ? {
     apiKey: 'demo-key', authDomain: 'demo-tanawari.firebaseapp.com', projectId: 'demo-tanawari',
     storageBucket: 'demo-tanawari.appspot.com', appId: 'demo',
-  } : null);
+  } : location.protocol === 'file:' ? null : (cfg.firebase || null);
   const domains = (cfg.allowedDomains || []).map((d) => String(d).toLowerCase());
 
   let A; let Au; let F; let S; // Firebase モジュール

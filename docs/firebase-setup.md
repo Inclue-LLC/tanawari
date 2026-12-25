@@ -79,6 +79,8 @@ window.TANAWARI_CONFIG = {
 
 この値はアプリを識別するためのもので、公開されても問題ありません（アクセス制限はルールで行っています）。
 
+`inclue-tanawari` の値は設定済みです。`index.html` をファイルとして直接開いたときは、この設定があってもローカルモードで動きます（Firebase に接続するのは公開した URL で開いたときです）。
+
 ## 6. 公開する
 
 作業する PC に Node.js（LTS 版）をインストールし、このフォルダで次を順に実行します。
@@ -91,11 +93,7 @@ npm install
 npx firebase login
 ```
 
-```bash
-npx firebase use --add
-```
-
-（一覧から手順 1 で作ったプロジェクトを選び、別名は `default` にします）
+（公開先のプロジェクト `inclue-tanawari` は `.firebaserc` に設定済みです。別のプロジェクトに公開するときは `npx firebase use --add` で選び直します）
 
 ```bash
 npm run deploy

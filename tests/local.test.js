@@ -29,6 +29,8 @@ const { ROOT, chromium, check, finish, newPage, fixture } = require('./helpers')
 
   const scale = Number(await page.inputValue('#zoom'));
   const body = page.locator('.panel-body').first();
+  await page.waitForTimeout(200);
+  await body.waitFor();
   const box = await body.boundingBox();
   const at = (mm) => ({ x: box.width / 2, y: (1500 - mm) * scale }); // パネル 1（高さ 1500）の床から mm の位置
   const parts = () => page.locator('.panel').first().locator('.part').count();
