@@ -115,9 +115,10 @@ const { ROOT, chromium, check, finish, newPage, fixture } = require('./helpers')
 
   await page.click('[data-action=product-new]');
   await page.fill('#product-form [name=name]', 'テスト アクスタ');
-  await page.fill('#product-form [name=kind]', 'アクリルスタンド');
-  await page.locator('#product-form [name=kind]').dispatchEvent('change');
-  check('商品種別で標準サイズが入る', (await page.inputValue('#product-form [name=width]')) === '90');
+  const fields = await page.$$eval('#product-form .form-grid input:not([type=hidden])', (l) => l.map((x) => x.name).join(','));
+  check('商品の入力項目は 6 つ', fields === 'name,character,jan,price,width,height', fields);
+  await page.fill('#product-form [name=width]', '90');
+  await page.fill('#product-form [name=height]', '150');
   const [fc] = await Promise.all([page.waitForEvent('filechooser'), page.click('#image-drop')]);
   await fc.setFiles(fixture('2000000000015.png'));
   await page.waitForSelector('#image-preview:not([hidden])');

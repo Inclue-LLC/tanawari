@@ -91,18 +91,14 @@
         <button data-action="product-new" class="primary small">＋ 商品追加</button>
       </div>
       <div class="side-filter">
-        <input type="search" id="product-search" placeholder="商品名・キャラ・JAN・品番で検索">
-        <div class="filter-row">
-          <select id="filter-title" title="作品で絞り込み"></select>
-          <select id="filter-kind" title="商品種別で絞り込み"></select>
-        </div>
+        <input type="search" id="product-search" placeholder="商品名・キャラクター・JAN で検索">
         <label class="check"><input type="checkbox" id="filter-unplaced"> 未配置の商品のみ</label>
       </div>
       <div id="product-list" class="product-list"></div>
       <div class="side-foot">
         <button data-action="products-import" class="small">CSV 取込</button>
         <button data-action="products-export" class="small">CSV 出力</button>
-        <button data-action="images-bulk" class="small" title="ファイル名を JAN コードまたは品番にした画像をまとめて登録">画像一括登録</button>
+        <button data-action="images-bulk" class="small" title="ファイル名を JAN コードにした画像をまとめて登録">画像一括登録</button>
         <button data-action="products-template" class="small ghost">テンプレート</button>
       </div>
     </aside>
@@ -143,20 +139,12 @@
         </div>
         <div class="form-grid">
           <label class="span2">商品名 <span class="req">*</span><input name="name" required></label>
-          <label>作品名<input name="title" list="title-options" placeholder="例：〇〇〇"></label>
-          <label>キャラクター<input name="character" list="character-options" placeholder="集合・ランダムは空欄可"></label>
-          <label>商品種別<input name="kind" list="kind-options" placeholder="例：アクリルスタンド"></label>
-          <label>販売形態<select name="sales"><option>通常</option><option>ブラインド</option><option>BOX</option></select></label>
+          <label class="span2">キャラクター<input name="character" list="character-options" placeholder="集合・ランダムは空欄可"></label>
           <label>JAN コード<input name="jan" inputmode="numeric" maxlength="14"></label>
-          <label>品番<input name="sku"></label>
-          <label>メーカー<input name="maker" list="maker-options"></label>
           <label>売価 (円・税込)<input name="price" type="number" min="0" step="1"></label>
-          <label>発売日<input name="release" type="date"></label>
-          <span></span>
           <label>幅 W (mm) <span class="req">*</span><input name="width" type="number" min="1" step="1" required></label>
           <label>高さ H (mm) <span class="req">*</span><input name="height" type="number" min="1" step="1" required></label>
-          <label>奥行・厚さ D (mm)<input name="depth" type="number" min="1" step="1"></label>
-          <p class="hint tight span2">寸法はパッケージ（台紙・ヘッダー）込み。商品種別を選ぶと標準サイズが入ります。</p>
+          <p class="hint tight span2">寸法はパッケージ（台紙・ヘッダー）込み。</p>
         </div>
       </div>
       <p class="form-error" id="product-error"></p>
@@ -168,10 +156,7 @@
         <button value="cancel" formnovalidate>キャンセル</button>
       </div>
     </form>
-    <datalist id="title-options"></datalist>
     <datalist id="character-options"></datalist>
-    <datalist id="kind-options"></datalist>
-    <datalist id="maker-options"></datalist>
   </dialog>
 
   <!-- 棚割新規作成 -->

@@ -14,8 +14,6 @@
     selection: null, // { type: 'item' | 'part' | 'panel', id }
     highlight: null, // productId
     search: '',
-    filterTitle: '',
-    filterKind: '',
     unplaced: false,
   };
   const savePrefs = () => {
@@ -32,7 +30,7 @@
   const el = {
     pgSelect: $('#pg-select'), canvas: $('#canvas'),
     inspector: $('#inspector'), palette: $('#parts-palette'), productList: $('#product-list'), search: $('#product-search'),
-    filterTitle: $('#filter-title'), filterKind: $('#filter-kind'), unplaced: $('#filter-unplaced'),
+    unplaced: $('#filter-unplaced'),
     status: $('#statusbar'), zoom: $('#zoom'), indicator: $('#drop-indicator'), toast: $('#toast'),
     productDialog: $('#product-dialog'), productForm: $('#product-form'),
     pgDialog: $('#pg-dialog'), pgForm: $('#pg-form'), printTitle: $('#print-title'),
@@ -80,12 +78,8 @@
   const clampY = (panel, part, y) => U.clamp(Store.snap(y), yMin(part), yMax(panel));
   const stackOf = (it, part) => (isHook(part) ? 1 : it.stack);
   const partUsed = (part, map) => part.items.reduce((a, it) => a + (map.get(it.productId)?.width || 60) * it.facings, 0);
-  /** 1 フェイスあたりの奥行方向の数（フックバーは掛け数、棚板は奥行の列数） */
-  function depthCount(p, part) {
-    if (!p || !(p.depth > 0)) return 1;
-    return Math.max(1, Math.floor((isHook(part) ? part.length : part.depth) / p.depth));
-  }
-  const qty = (it, p, part) => it.facings * stackOf(it, part) * depthCount(p, part);
+  /** 陳列数（見えている数）：フェイス × 積み段数 */
+  const qty = (it, p, part) => it.facings * stackOf(it, part);
   const colorOf = (p) => U.colorFor(p.title || p.kind || p.name);
 
   /**
@@ -196,8 +190,6 @@
             });
           }
           if (hit) warn('item', it.id, `${where}：「${p.name}」が${hit}`);
-          if (isHook(part) && p.depth > part.length) warn('item', it.id, `${where}：「${p.name}」がフックの長さより厚いです`);
-          if (!isHook(part) && p.depth > part.depth) warn('item', it.id, `${where}：「${p.name}」の奥行が棚板より深いです`);
         });
       });
     });
@@ -296,10 +288,8 @@
       ui.highlight && (!p || ui.highlight !== p.id) ? 'dim' : '',
     ].filter(Boolean).join(' ');
     const title = p
-      ? `${p.name}\n${[p.title, p.character, p.kind, p.sales].filter(Boolean).join(' ／ ')}\nJAN: ${p.jan || '-'}　${fmt(p.price)}円　W${p.width}×H${p.height}×D${p.depth}mm\n`
-        + (hook
-          ? `${it.facings}フェイス × 掛け数${depthCount(p, part)} = ${qty(it, p, part)}個`
-          : `${it.facings}フェイス × ${it.stack}段積み × 奥${depthCount(p, part)}列 = ${qty(it, p, part)}個`)
+      ? `${p.name}${p.character ? `\n${p.character}` : ''}\nJAN: ${p.jan || '-'}　${fmt(p.price)}円　W${p.width}×H${p.height}mm\n`
+        + (hook ? `${it.facings}フェイス` : `${it.facings}フェイス × ${it.stack}段積み`)
       : '商品マスタにない商品';
     const frameNote = aspectMismatch(p) ? '\n（画像の縦横比が寸法と違うため、寸法の枠を表示しています。枠の中には他の商品を置けません）' : '';
     const color = p ? colorOf(p) : '#bbb';
@@ -369,19 +359,16 @@
       ${p ? `<div class="pcard">
         ${img ? `<img class="pcard-img" src="${esc(img)}" alt="">` : `<span class="pcard-img" style="background:${colorOf(p)}"></span>`}
         <div><div class="pname">${esc(p.name)}</div>
-        <div class="psub">${esc([p.title, p.character].filter(Boolean).join(' ／ ') || '-')}<br>
-        ${esc([p.kind, p.sales].filter(Boolean).join('・'))}　${fmt(p.price)}円<br>
-        W${fmt(p.width)} × H${fmt(p.height)} × D${fmt(p.depth)} mm</div></div>
+        <div class="psub">${esc(p.character || '-')}　${fmt(p.price)}円<br>
+        JAN ${esc(p.jan || '-')}<br>
+        W${fmt(p.width)} × H${fmt(p.height)} mm</div></div>
       </div>` : '<p class="warn">商品マスタにない商品です。</p>'}
       <label class="field">左端からの位置 (mm)${stepper('item.x', Math.round(layout(part, map).find((L) => L.it === it).x), { min: 0, max: panel.width, step: 10 })}</label>
       <label class="field">フェイス数（横に並べる数）${stepper('item.facings', it.facings)}</label>
       ${hook ? '' : `<label class="field">積み段数（上に重ねる数）${stepper('item.stack', it.stack)}</label>`}
       ${p ? `<dl class="kv">
         <dt>占有</dt><dd>幅 ${fmt(p.width * it.facings)} × 高さ ${fmt(p.height * stackOf(it, part))} mm</dd>
-        ${hook
-          ? `<dt>掛け数</dt><dd>${depthCount(p, part)} 個／フック（${fmt(part.length)} ÷ 厚さ ${fmt(p.depth)}）</dd>`
-          : `<dt>奥行の列数</dt><dd>${depthCount(p, part)} 列（${fmt(part.depth)} ÷ ${fmt(p.depth)}）</dd>`}
-        <dt>陳列量</dt><dd>${fmt(qty(it, p, part))} 個 ／ ${fmt(qty(it, p, part) * p.price)} 円</dd>
+        <dt>陳列数</dt><dd>${fmt(qty(it, p, part))} 個 ／ ${fmt(qty(it, p, part) * p.price)} 円</dd>
       </dl>` : ''}
       <div class="btn-row">
         <button data-action="item-move" data-dx="-10" title="← キー（Shift で 50mm）">◀ 10mm</button>
@@ -404,8 +391,6 @@
     const hook = isHook(part);
     return `<h3>${partName(part)} <small>パネル${pi + 1}</small></h3>
       <label class="field">床からの高さ (mm)${stepper('part.y', part.y, { min: yMin(part), max: yMax(panel), step: G.PITCH })}</label>
-      <label class="field">${hook ? 'フックの長さ (mm)' : '棚板の奥行 (mm)'}
-        <input type="number" data-field="${hook ? 'part.length' : 'part.depth'}" min="${hook ? 30 : 50}" step="10" value="${hook ? part.length : part.depth}"></label>
       <div class="field">使用幅 ${fmt(used)} / ${fmt(panel.width)} mm（${Math.round(pct * 100)}%）
         <div class="meter ${pct > 1 ? 'over' : ''}"><span style="width:${Math.min(100, pct * 100)}%"></span></div>
         ${used < panel.width ? `<small>残り ${fmt(panel.width - used)} mm</small>` : used > panel.width ? `<small class="bad">${fmt(used - panel.width)} mm はみ出し</small>` : ''}
@@ -508,50 +493,35 @@
     const placed = new Map();
     if (pg) eachItem(pg, (it) => placed.set(it.productId, (placed.get(it.productId) || 0) + it.facings));
     const all = Store.products;
-    const titles = uniq(all.map((p) => p.title));
-    const kinds = uniq(all.map((p) => p.kind));
-    if (ui.filterTitle && !titles.includes(ui.filterTitle)) ui.filterTitle = '';
-    if (ui.filterKind && !kinds.includes(ui.filterKind)) ui.filterKind = '';
-    el.filterTitle.innerHTML = options(titles, ui.filterTitle, 'すべての作品');
-    el.filterKind.innerHTML = options(kinds, ui.filterKind, 'すべての種別');
     el.unplaced.checked = ui.unplaced;
-    $('#title-options').innerHTML = titles.map((c) => `<option value="${esc(c)}">`).join('');
     $('#character-options').innerHTML = uniq(all.map((p) => p.character)).map((c) => `<option value="${esc(c)}">`).join('');
-    $('#kind-options').innerHTML = uniq([...Object.keys(Store.KINDS), ...kinds]).map((c) => `<option value="${esc(c)}">`).join('');
-    $('#maker-options').innerHTML = uniq(all.map((p) => p.maker)).map((c) => `<option value="${esc(c)}">`).join('');
 
     const q = ui.search.trim().toLowerCase();
     const list = all.filter((p) => {
-      if (ui.filterTitle && p.title !== ui.filterTitle) return false;
-      if (ui.filterKind && p.kind !== ui.filterKind) return false;
       if (ui.unplaced && placed.has(p.id)) return false;
       if (!q) return true;
-      return [p.name, p.jan, p.sku, p.maker, p.title, p.character, p.kind].some((v) => String(v).toLowerCase().includes(q));
-    }).sort((a, b) => (a.title || '￿').localeCompare(b.title || '￿', 'ja')
-      || (a.character || '￿').localeCompare(b.character || '￿', 'ja')
-      || a.kind.localeCompare(b.kind, 'ja') || a.name.localeCompare(b.name, 'ja'));
+      return [p.name, p.jan, p.character].some((v) => String(v).toLowerCase().includes(q));
+    }).sort((a, b) => a.name.localeCompare(b.name, 'ja'));
 
     $('#product-count').textContent = list.length === all.length ? `${all.length}件` : `${list.length} / ${all.length}件`;
     if (!list.length) {
       el.productList.innerHTML = `<div class="empty">${all.length ? '該当する商品がありません' : '商品が登録されていません。<br>「＋ 商品追加」または「CSV 取込」から登録してください。'}</div>`;
       return;
     }
-    let lastTitle = null;
     el.productList.innerHTML = list.map((p) => {
       const f = placed.get(p.id);
-      const head = p.title !== lastTitle ? `<div class="group-head">${esc(p.title || '作品未設定')}</div>` : '';
-      lastTitle = p.title;
-      return `${head}<div class="product ${ui.highlight === p.id ? 'active' : ''}" draggable="true" data-product="${esc(p.id)}" title="${esc(p.name)}\n${esc(p.jan || 'JAN 未設定')}　W${p.width}×H${p.height}×D${p.depth}mm">
+      return `<div class="product ${ui.highlight === p.id ? 'active' : ''}" draggable="true" data-product="${esc(p.id)}" title="${esc(p.name)}">
         ${thumb(p)}
         <div class="pinfo">
           <div class="pname">${esc(p.name)}</div>
-          <div class="psub">${esc([p.character, p.kind, p.sales !== '通常' ? p.sales : ''].filter(Boolean).join('・') || '-')} ／ ${fmt(p.price)}円</div>
-          <div class="psub">${esc(p.jan || p.sku || 'JAN 未設定')} ・ ${fmt(p.width)}×${fmt(p.height)}×${fmt(p.depth)}</div>
+          <div class="psub">${esc(p.character || '-')} ／ ${fmt(p.price)}円</div>
+          <div class="psub">${esc(p.jan || 'JAN 未設定')} ・ W${fmt(p.width)}×H${fmt(p.height)}</div>
         </div>
         ${f ? `<span class="badge" title="この棚割に配置されています（${f}フェイス）">配置中</span>` : ''}
       </div>`;
     }).join('');
   }
+
 
   // ---------- 変更操作 ----------
   const select = (selection) => { ui.selection = selection; scheduleRender(); };
@@ -789,7 +759,7 @@
   }
 
   // ---------- 商品ダイアログ ----------
-  const PRODUCT_FIELDS = ['name', 'title', 'character', 'kind', 'sales', 'jan', 'sku', 'maker', 'price', 'release', 'width', 'height', 'depth', 'image'];
+  const PRODUCT_FIELDS = ['name', 'character', 'jan', 'price', 'width', 'height', 'image'];
 
   function setDialogImage(ref) {
     const f = el.productForm;
@@ -807,14 +777,9 @@
     const p = productId ? Store.products.find((x) => x.id === productId) : null;
     const f = el.productForm;
     f.reset();
-    const preset = Store.KINDS[ui.filterKind];
-    let v = p || {
-      title: ui.filterTitle, kind: ui.filterKind, sales: '通常',
-      ...(preset ? { width: preset.width, height: preset.height, depth: preset.depth } : {}),
-    };
-    if (copyFrom) v = { ...copyFrom, jan: '', sku: '', image: '', character: '' };
-    for (const k of PRODUCT_FIELDS) if (k !== 'image') f.elements[k].value = v[k] ?? (k === 'sales' ? '通常' : '');
-    f.dataset.kind = v.kind || '';
+    let v = p || {};
+    if (copyFrom) v = { name: copyFrom.name, price: copyFrom.price, width: copyFrom.width, height: copyFrom.height };
+    for (const k of PRODUCT_FIELDS) if (k !== 'image') f.elements[k].value = v[k] ?? '';
     setDialogImage(v.image || '');
     $('#product-dialog-title').textContent = p ? '商品を編集' : copyFrom ? '商品を追加（複製）' : '商品を追加';
     $('#product-delete').hidden = !p;
@@ -864,7 +829,7 @@
     Store.commit((st) => {
       if (editingProductId) {
         const i = st.products.findIndex((p) => p.id === editingProductId);
-        if (i >= 0) st.products[i] = Store.normalizeProduct({ ...data, id: editingProductId });
+        if (i >= 0) st.products[i] = Store.normalizeProduct({ ...st.products[i], ...data, id: editingProductId });
       } else {
         st.products.push(Store.normalizeProduct(data));
       }
@@ -908,7 +873,7 @@
       if (id) matched.push({ file, id }); else failed.push(file.name);
     }
     if (!matched.length) {
-      toast('一致する商品がありませんでした。ファイル名を JAN コードか品番にしてください（例：4901234567890.jpg）', 'bad', 7000);
+      toast('一致する商品がありませんでした。ファイル名を JAN コードにしてください（例：4901234567890.jpg）', 'bad', 7000);
       return;
     }
     const results = {};
@@ -935,24 +900,16 @@
 
   // ---------- 商品マスタ CSV ----------
   const CSV_COLUMNS = [
-    ['jan', 'JAN'], ['sku', '品番'], ['name', '商品名'], ['title', '作品名'], ['character', 'キャラクター'],
-    ['kind', '商品種別'], ['sales', '販売形態'], ['maker', 'メーカー'], ['price', '売価'], ['release', '発売日'],
-    ['width', '幅'], ['height', '高さ'], ['depth', '奥行'], ['image', '画像URL'],
+    ['jan', 'JAN'], ['name', '商品名'], ['character', 'キャラクター'], ['price', '売価'],
+    ['width', '幅'], ['height', '高さ'], ['image', '画像URL'],
   ];
   const HEADER_ALIASES = {
     jan: ['jan', 'janコード', 'jancode', 'バーコード', 'コード'],
-    sku: ['品番', 'sku', '商品コード', '型番', '品目コード'],
     name: ['商品名', 'name', '品名', '名称'],
-    title: ['作品名', '作品', 'タイトル', 'ip', 'title', 'シリーズ'],
     character: ['キャラクター', 'キャラクター名', 'キャラ', 'character'],
-    kind: ['商品種別', '種別', 'アイテム', 'カテゴリ', 'カテゴリー', 'category', 'kind', '分類'],
-    sales: ['販売形態', '形態', 'sales'],
-    maker: ['メーカー', 'メーカー名', 'maker', 'brand', 'ブランド'],
     price: ['売価', '価格', '単価', 'price', '税込価格', '上代'],
-    release: ['発売日', 'release', '発売'],
     width: ['幅', '幅mm', 'w', 'width', '横'],
     height: ['高さ', '高さmm', 'h', 'height', '縦'],
-    depth: ['奥行', '奥行き', '奥行mm', '奥行きmm', 'd', 'depth', '厚さ', '厚み'],
     image: ['画像url', '画像', 'image', 'imageurl', 'image_url'],
   };
   const normHeader = (h) => String(h).toLowerCase().replace(/[\s()（）]/g, '');
@@ -974,10 +931,9 @@
       for (const r of rows.slice(1)) {
         const rec = {};
         for (const [k, i] of Object.entries(idx)) rec[k] = (r[i] ?? '').trim();
-        if (rec.release) rec.release = U.normDate(rec.release);
         if (!rec.name) { skipped++; continue; }
         const existing = (rec.jan && st.products.find((p) => p.jan === rec.jan))
-          || (!rec.jan && rec.sku && st.products.find((p) => p.sku === rec.sku));
+          || (!rec.jan && st.products.find((p) => !p.jan && p.name === rec.name));
         if (existing) {
           const merged = { ...existing };
           for (const [k, v] of Object.entries(rec)) if (v !== '') merged[k] = v;
@@ -1001,8 +957,8 @@
   function exportTemplateCSV() {
     const rows = [
       CSV_COLUMNS.map(([, h]) => h),
-      ['4900000000000', 'ABC-001', '（例）〇〇〇 アクリルスタンド △△', '〇〇〇', '△△', 'アクリルスタンド', '通常', '〇〇商事', '1650', '2026-12-20', '90', '150', '15', ''],
-      ['4900000000017', 'ABC-010', '（例）〇〇〇 トレーディング缶バッジ', '〇〇〇', '', '缶バッジ', 'ブラインド', '〇〇商事', '550', '2026-12-20', '65', '80', '20', ''],
+      ['4900000000000', '（例）〇〇〇 アクリルスタンド △△', '△△', '1650', '90', '150', ''],
+      ['4900000000017', '（例）〇〇〇 トレーディング缶バッジ', '', '550', '65', '80', ''],
     ];
     U.download('商品マスタ取込テンプレート.csv', U.toCSV(rows), 'text/csv');
   }
@@ -1727,8 +1683,6 @@
 
     // 右：商品リスト
     el.search.addEventListener('input', () => { ui.search = el.search.value; scheduleRender(); });
-    el.filterTitle.addEventListener('change', () => { ui.filterTitle = el.filterTitle.value; scheduleRender(); });
-    el.filterKind.addEventListener('change', () => { ui.filterKind = el.filterKind.value; scheduleRender(); });
     el.unplaced.addEventListener('change', () => { ui.unplaced = el.unplaced.checked; scheduleRender(); });
     el.productList.addEventListener('click', (e) => {
       const row = e.target.closest('.product');
@@ -1811,17 +1765,6 @@
     el.productDialog.addEventListener('paste', (e) => {
       const file = [...(e.clipboardData?.files || [])].find((f) => f.type.startsWith('image/'));
       if (file) { e.preventDefault(); handleDialogImage(file); }
-    });
-    el.productForm.elements.kind.addEventListener('change', () => {
-      const f = el.productForm.elements;
-      const prev = Store.KINDS[el.productForm.dataset.kind];
-      const next = Store.KINDS[f.kind.value];
-      el.productForm.dataset.kind = f.kind.value;
-      if (!next) return;
-      for (const k of ['width', 'height', 'depth']) {
-        const cur = U.num(f[k].value, 0);
-        if (!cur || (prev && cur === prev[k])) f[k].value = next[k];
-      }
     });
     el.productDialog.addEventListener('close', () => {
       if (el.productDialog.returnValue === 'ok' && !saveProductFromForm()) {
