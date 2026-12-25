@@ -170,6 +170,20 @@ const { ROOT, chromium, check, finish, newPage, fixture } = require('./helpers')
   await page.waitForTimeout(400);
   check('再読み込み後もデータと画像が残る', (await page.textContent('#product-count')).startsWith('26') && (await page.locator('.item.has-image').count()) > 10);
 
+  // 両端から均等に並べる：左端の商品は 0、右端の商品はパネルの右端、間の空きは同じ
+  const endsPartId = await page.evaluate(() => Store.current().panels[0].parts.find((x) => x.items.length >= 3).id);
+  await page.click(`.part[data-part="${endsPartId}"]`);
+  await page.click('[data-action=part-ends]');
+  const ends = await page.evaluate((id) => {
+    const panel = Store.current().panels[0];
+    const part = panel.parts.find((x) => x.id === id);
+    const w = (it) => Store.products.find((p) => p.id === it.productId).width * it.facings;
+    const xs = part.items.map((it) => it.x);
+    const gaps = part.items.slice(1).map((it, i) => it.x - (part.items[i].x + w(part.items[i])));
+    return { first: xs[0], lastEnd: xs[xs.length - 1] + w(part.items[part.items.length - 1]), W: panel.width, spread: Math.max(...gaps) - Math.min(...gaps) };
+  }, endsPartId);
+  check('両端から均等に並べる', ends.first === 0 && ends.lastEnd === ends.W && ends.spread <= 2, JSON.stringify(ends));
+
   check('JS エラーなし', errors.length === 0, errors.join(' / '));
   await browser.close();
   finish();

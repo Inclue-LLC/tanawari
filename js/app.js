@@ -398,7 +398,8 @@
         ${used < panel.width ? `<small>残り ${fmt(panel.width - used)} mm</small>` : used > panel.width ? `<small class="bad">${fmt(used - panel.width)} mm はみ出し</small>` : ''}
       </div>
       <div class="btn-col">
-        <button data-action="part-spread" ${part.items.length ? '' : 'disabled'}>商品を等間隔に並べる</button>
+        <button data-action="part-ends" ${part.items.length ? '' : 'disabled'} title="左端と右端の商品をパネルの端に付け、間を均等に空けます">両端から均等に並べる</button>
+        <button data-action="part-spread" ${part.items.length ? '' : 'disabled'} title="パネルの端と商品の間も含めて、すべての空きを同じ幅にします">商品を等間隔に並べる</button>
         <button data-action="part-left" ${part.items.length ? '' : 'disabled'}>商品を左詰めにする</button>
         <button data-action="part-fit" ${part.items.length ? '' : 'disabled'} title="各商品の右側の空きに、入るだけフェイスを足します">空きをフェイスで埋める</button>
         <button data-action="part-clear" ${part.items.length ? '' : 'disabled'}>商品をすべて外す</button>
@@ -706,8 +707,8 @@
     });
   }
 
-  /** 等間隔に並べる（left = true なら左詰め） */
-  function arrangePart(partId, left = false) {
+  /** 並べ直す。mode：'spread' 等間隔（両端にも空き）／ 'ends' 両端を起点に均等 ／ 'left' 左詰め */
+  function arrangePart(partId, mode = 'spread') {
     Store.commit(() => {
       const loc = locatePart(plan(), partId);
       if (!loc) return;
@@ -715,9 +716,24 @@
       const { panel, part } = loc;
       fixPositions(part, map);
       const widthOf = (it) => (map.get(it.productId)?.width || 60) * it.facings;
-      if (left) {
+      if (mode === 'left') {
         let x = 0;
         part.items.forEach((it) => { it.x = x; x += widthOf(it); });
+      } else if (mode === 'ends') {
+        // 左端の商品はパネルの左端、右端の商品はパネルの右端に付け、間を均等に空ける
+        const ws = part.items.map(widthOf);
+        const n = ws.length;
+        const total = ws.reduce((a, b) => a + b, 0);
+        if (n === 1) {
+          part.items[0].x = Math.max(0, Math.round((panel.width - ws[0]) / 2));
+        } else {
+          const gap = Math.max(0, (panel.width - total) / (n - 1));
+          let x = 0;
+          part.items.forEach((it, i) => {
+            it.x = i === n - 1 && gap > 0 ? panel.width - ws[i] : Math.round(x);
+            x += ws[i] + gap;
+          });
+        }
       } else Store.spreadItems(part, widthOf, panel.width);
     });
   }
@@ -1371,7 +1387,8 @@
     },
     'part-fit': () => fillPart(sel().id),
     'part-spread': () => arrangePart(sel().id),
-    'part-left': () => arrangePart(sel().id, true),
+    'part-ends': () => arrangePart(sel().id, 'ends'),
+    'part-left': () => arrangePart(sel().id, 'left'),
     'part-clear': () => {
       Store.commit(() => { const l = locatePart(plan(), sel().id); if (l) l.part.items = []; });
     },
