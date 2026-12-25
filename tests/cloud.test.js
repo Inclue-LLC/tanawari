@@ -36,13 +36,12 @@ async function signIn(browser, email, errors) {
   await b.waitForTimeout(300);
   check('B に同じ棚割が見える', (await b.locator('.item').count()) === (await a.locator('.item').count()));
 
-  // パネル 2 の最上段フックバー（床から 1450mm）の下に商品をドラッグ
+  // パネル 2 の 2 段目のフックバー（床から 1225mm）の右側の空き（左端から 720mm あたり）に商品をドラッグ
   const countIn = (page) => page.locator('.panel').nth(1).locator('.item').count();
   const n = await countIn(a);
   const scale = Number(await a.inputValue('#zoom'));
   const bodyA = a.locator('.panel-body').nth(1);
-  const w = (await bodyA.boundingBox()).width;
-  await a.locator('.product').first().dragTo(bodyA, { targetPosition: { x: w - 20, y: (1500 - 1400) * scale } });
+  await a.locator('.product', { hasText: 'ステッカー' }).first().dragTo(bodyA, { targetPosition: { x: (35 + 720) * scale, y: (1500 - 1180) * scale } });
   const waitB = (want) => b.waitForFunction((x) => document.querySelectorAll('.panel')[1].querySelectorAll('.item').length === x, want, { timeout: 10000 });
   await waitB(n + 1);
   check('A の変更が B にリアルタイム反映', true);
