@@ -97,6 +97,7 @@ const Store = (() => {
       jan: str(p.jan),
       sku: str(p.sku),
       name: str(p.name) || '(名称未設定)',
+      variant: str(p.variant),
       title: str(p.title),
       character: str(p.character),
       kind,
@@ -205,7 +206,8 @@ const Store = (() => {
       const p = normalizeProduct({
         jan: ean13(`200000${String(seq).padStart(6, '0')}`),
         sku: `SMP-${String(seq).padStart(4, '0')}`,
-        name: opts.name || `${title} ${kind} ${label}`,
+        name: opts.name || `${title} ${kind}`,
+        variant: opts.name ? '' : label,
         title, character: opts.character ?? chara, kind, sales: opts.sales || '通常',
         maker: 'サンプル商事', price: prices[kind], release: '2026-11-20',
         ...KINDS[kind],

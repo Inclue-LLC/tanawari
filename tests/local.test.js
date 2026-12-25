@@ -118,7 +118,7 @@ const { ROOT, chromium, check, finish, newPage, fixture } = require('./helpers')
   await page.click('[data-action=product-new]');
   await page.fill('#product-form [name=name]', 'テスト アクスタ');
   const fields = await page.$$eval('#product-form .form-grid input:not([type=hidden])', (l) => l.map((x) => x.name).join(','));
-  check('商品の入力項目は 6 つ', fields === 'name,character,jan,price,width,height', fields);
+  check('商品の入力項目は 7 つ（種類を含む）', fields === 'name,variant,character,jan,price,width,height', fields);
   await page.fill('#product-form [name=width]', '90');
   await page.fill('#product-form [name=height]', '150');
   const [fc] = await Promise.all([page.waitForEvent('filechooser'), page.click('#image-drop')]);

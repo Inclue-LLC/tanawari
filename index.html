@@ -103,7 +103,7 @@
         <button data-action="product-new" class="primary small">＋ 商品追加</button>
       </div>
       <div class="side-filter">
-        <input type="search" id="product-search" placeholder="商品名・キャラクター・JAN で検索">
+        <input type="search" id="product-search" placeholder="商品名・種類・キャラクター・JAN で検索">
         <label class="check"><input type="checkbox" id="filter-unplaced"> 未配置の商品のみ</label>
       </div>
       <div id="product-list" class="product-list"></div>
@@ -149,7 +149,8 @@
           <input type="hidden" name="image">
         </div>
         <div class="form-grid">
-          <label class="span2">商品名 <span class="req">*</span><input name="name" required></label>
+          <label>商品名 <span class="req">*</span><input name="name" required placeholder="例：〇〇〇 アクリルスタンド"></label>
+          <label>種類<input name="variant" placeholder="例：A柄、Sサイズ"></label>
           <label class="span2">キャラクター<input name="character" list="character-options" placeholder="集合・ランダムは空欄可"></label>
           <label>JAN コード<input name="jan" inputmode="numeric" maxlength="14"></label>
           <label>売価 (円・税込)<input name="price" type="number" min="0" step="1"></label>
@@ -161,7 +162,7 @@
       <p class="form-error" id="product-error"></p>
       <div class="dialog-actions">
         <button type="button" data-action="product-delete" class="danger" id="product-delete">この商品を削除</button>
-        <button type="button" data-action="product-copy" id="product-copy" title="キャラクター違いなどを続けて登録するときに">複製して新規登録</button>
+        <button type="button" data-action="product-copy" id="product-copy" title="種類違い・キャラクター違いを続けて登録するときに">複製して新規登録</button>
         <span class="spacer"></span>
         <button value="ok" class="primary">保存</button>
         <button value="cancel" formnovalidate>キャンセル</button>
