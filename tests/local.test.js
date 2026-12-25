@@ -15,6 +15,8 @@ const { ROOT, chromium, check, finish, newPage, fixture } = require('./helpers')
 
   check('サンプルの画像がパネルに表示される', (await page.locator('.item.has-image').count()) > 10);
   check('商品名が画像の下に表示される', (await page.locator('.item-name').count()) === (await page.locator('.item').count()));
+  const nv = await page.evaluate(() => { const e = document.querySelector('.item-name .v'); return e && { n: e.previousElementSibling.textContent, v: e.textContent, block: getComputedStyle(e).display }; });
+  check('種類は商品名の下に改行して表示', !!nv && nv.v && nv.block === 'block' && !nv.n.includes(nv.v), JSON.stringify(nv));
   check('サンプルに警告がない', (await page.textContent('#inspector')).includes('問題なし'));
   check('縦横比が寸法どおりのサンプル画像には枠が出ない', (await page.locator('.item.framed').count()) === 0);
 

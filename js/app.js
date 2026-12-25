@@ -301,7 +301,7 @@
     const cells = '<span class="cell"></span>'.repeat(L.cols * L.rows);
     // 商品名は画像の下（棚板の商品は棚板の下）
     const nameTop = (panel.height - (hook ? L.bottom : part.y - G.SHELF_T)) * s + 2;
-    const name = `<div class="item-name ${cls.includes('dim') ? 'dim' : ''}" data-item="${esc(it.id)}" style="left:${(G.POST + L.x) * s}px;top:${nameTop}px;width:${L.w * s}px">${esc(pname(p))}</div>`;
+    const name = `<div class="item-name ${cls.includes('dim') ? 'dim' : ''}" data-item="${esc(it.id)}" style="left:${(G.POST + L.x) * s}px;top:${nameTop}px;width:${L.w * s}px"><span class="n">${esc(p ? p.name : '不明な商品')}</span>${p?.variant ? `<span class="v">${esc(p.variant)}</span>` : ''}</div>`;
     return `<div class="${cls}" draggable="true" data-item="${esc(it.id)}" title="${esc(title + frameNote)}" style="${esc(style)}">${cells}</div>${name}`;
   }
 
@@ -1247,14 +1247,16 @@
         }
         // 商品名（画像の下）
         const below = hook ? Y(L.bottom) : Y(part.y - G.SHELF_T);
-        names.push({ x: X(L.x), y: below + 3, w: L.w * k, text: pname(L.p) });
+        names.push({ x: X(L.x), y: below + 3, w: L.w * k, text: L.p ? L.p.name : '不明な商品', variant: L.p?.variant || '' });
       });
     });
     // 名前は最後に描き、白地を敷いて読みやすくする
     ctx.font = `12px ${FONT}`;
     ctx.textBaseline = 'top';
     for (const n of names) {
-      const lines = wrapText(ctx, n.text, Math.max(n.w - 4, 30), 2);
+      // 商品名（最大 2 行）の下に、改行して種類（1 行）
+      const maxW = Math.max(n.w - 4, 30);
+      const lines = [...wrapText(ctx, n.text, maxW, 2), ...(n.variant ? wrapText(ctx, n.variant, maxW, 1) : [])];
       const tw = Math.max(...lines.map((l) => ctx.measureText(l).width));
       ctx.fillStyle = 'rgba(255,255,255,.9)';
       ctx.fillRect(n.x + (n.w - tw) / 2 - 3, n.y - 1, tw + 6, lines.length * 15 + 2);

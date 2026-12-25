@@ -263,9 +263,11 @@ label.inline select { color: var(--text); }
 .item.dragging { opacity: .35; }
 .item-name {
   position: absolute; z-index: 4; font-size: 10px; line-height: 1.25; text-align: center; color: #111; cursor: pointer;
-  overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; word-break: break-all;
-  padding: 0 2px; pointer-events: auto;
+  word-break: break-all; padding: 0 2px; pointer-events: auto;
 }
+/* 商品名は最大 2 行、種類は改行して 1 行 */
+.item-name .n { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.item-name .v { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .item-name::before { content: ""; }
 .add-panel {
   align-self: flex-end; border-style: dashed; color: var(--muted); background: rgba(255,255,255,.6);
