@@ -43,6 +43,18 @@
 
 1. 左メニュー「構築 → Storage」→「始める」。
 2. ロケーションは Firestore と同じ地域を選び、「本番環境モード」で作成します。
+3. **「画像で保存」で商品画像を描けるように CORS を設定します**（設定しないと、保存した PNG では商品が色の枠で表示されます）。
+   Firebase コンソール右上の「>_」（Cloud Shell）を開き、次を実行します（`<バケット名>` は Storage 画面上部の `gs://〜` の部分）。
+
+   ```bash
+   echo '[{"origin":["https://<プロジェクトID>.web.app","https://<プロジェクトID>.firebaseapp.com"],"method":["GET"],"maxAgeSeconds":3600}]' > cors.json
+   ```
+
+   ```bash
+   gcloud storage buckets update gs://<バケット名> --cors-file=cors.json
+   ```
+
+   リポジトリの `cors.json` は全オリジン許可のひな形です（画像の URL を知っている人しか読めない点は変わりません）。上のように公開先の URL に絞るのがおすすめです。
 
 ## 5. 接続情報を `js/config.js` に書く
 

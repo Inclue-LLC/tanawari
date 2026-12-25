@@ -6,10 +6,11 @@
  * product = { id, jan, sku, name, title(作品名), character, kind(商品種別), sales(販売形態),
  *             maker, price, release(発売日), width, height, depth, image(画像参照) }
  * planogram = { id, name, store, note, updatedAt, updatedBy,
- *   bays: [{ id, name, width, height, depth, base,
- *     shelves: [{ id, type: 'shelf'|'hook', height, hookLength, items: [{ id, productId, facings, stack }] }] }] }
+ *   panels: [{ id, name, width, height,
+ *     parts: [{ id, type: 'shelf'|'hook', y, depth, length, items: [{ id, productId, facings, stack }] }] }] }
  *
- * 寸法の単位はすべて mm。shelves[0] が最上段。
+ * 什器はパネル什器のみ。width は棚板・フックバーを付けられる内寸、height は床からの全高（mm）。
+ * part.y は床からの高さ（棚板は上面、フックバーは上端）。parts は上にあるものから順に並べる。
  * 変更は「ドキュメント」（商品 1 件、棚割 1 件）単位で差分を取り、履歴と保存先への書き込みに使う。
  */
 const Store = (() => {
@@ -42,26 +43,34 @@ const Store = (() => {
   };
   const SALES = ['通常', 'ブラインド', 'BOX'];
 
-  // ---------- ファクトリ ----------
-  const makeShelf = (height = 300, type = 'shelf') => ({ id: U.uid(), type, height, hookLength: 150, items: [] });
+  // ---------- パネル什器の寸法（mm） ----------
+  const GEO = {
+    PITCH: 25, // 支柱の穴のピッチ。棚板・フックバーの高さはこの単位でそろえる
+    SHELF_T: 25, // 棚板の厚さ
+    BAR_T: 15, // フックバーの太さ
+    BASE: 60, // 床からパネル下端まで（キャスター部分）
+    TOP: 30, // パネル上部の枠
+    POST: 35, // 左右の支柱の幅（表示のみ）
+  };
+  const snap = (y) => Math.round(y / GEO.PITCH) * GEO.PITCH;
 
-  /** hooks 段のフックを上に、shelves 段の棚を下に作る */
-  function makeBay({ name = '', width = 900, height = 1800, depth = 450, base = 100, shelves = 5, hooks = 0 } = {}) {
-    const count = Math.max(1, shelves + hooks);
-    const h = Math.floor((height - base) / count);
-    const rows = [];
-    for (let i = 0; i < hooks; i++) rows.push(makeShelf(h, 'hook'));
-    for (let i = 0; i < shelves; i++) rows.push(makeShelf(h, 'shelf'));
-    if (!rows.length) rows.push(makeShelf(h));
-    return { id: U.uid(), name, width, height, depth, base, shelves: rows };
+  function makePart(type = 'shelf', y = 300) {
+    return { id: U.uid(), type: type === 'hook' ? 'hook' : 'shelf', y: snap(y), depth: 300, length: 150, items: [] };
   }
 
-  function makePlanogram({ name = '新しい棚割', store = '', bays = 3, ...bayOpts } = {}) {
+  /** 新しいパネル。最下段に棚板を 1 枚付けた状態で作る */
+  function makePanel({ name = '', width = 900, height = 1500 } = {}) {
+    return { id: U.uid(), name, width, height, parts: [makePart('shelf', 150)] };
+  }
+
+  function makePlanogram({ name = '新しい棚割', store = '', panels = 1, ...panelOpts } = {}) {
     return {
       id: U.uid(), name, store, note: '', updatedAt: Date.now(), updatedBy: '',
-      bays: Array.from({ length: Math.max(1, bays) }, () => makeBay(bayOpts)),
+      panels: Array.from({ length: Math.max(1, panels) }, () => makePanel(panelOpts)),
     };
   }
+
+  const sortParts = (panel) => { panel.parts.sort((a, b) => b.y - a.y); return panel; };
 
   const makeItem = (productId, facings = 1, stack = 1) => ({ id: U.uid(), productId, facings, stack });
 
@@ -90,8 +99,29 @@ const Store = (() => {
     };
   }
 
+  function normalizeItems(items) {
+    const n = (v, d) => U.clamp(Math.round(U.num(v, d)), 1, 99);
+    return (Array.isArray(items) ? items : []).map((i) => ({
+      id: String(i.id || U.uid()), productId: String(i.productId || ''), facings: n(i.facings, 1), stack: n(i.stack, 1),
+    }));
+  }
+
+  /** 以前の形式（ゴンドラ bays と段 shelves）をパネルと棚板・フックバーに変換 */
+  function bayToPanel(b) {
+    let y = U.num(b.base, 100);
+    const parts = [];
+    for (const s of [...(b.shelves || [])].reverse()) {
+      const h = U.num(s.height, 300);
+      if (s.type === 'hook') parts.push({ type: 'hook', y: y + h, length: s.hookLength, items: s.items });
+      else parts.push({ type: 'shelf', y: y + GEO.SHELF_T, depth: b.depth, items: s.items });
+      y += h;
+    }
+    return { id: b.id, name: b.name, width: b.width, height: Math.max(U.num(b.height, 1800), y + GEO.TOP), parts };
+  }
+
   function normalizePlanogram(g = {}) {
     const n = (v, d, lo, hi) => U.clamp(Math.round(U.num(v, d)), lo, hi);
+    const panels = Array.isArray(g.panels) ? g.panels : Array.isArray(g.bays) ? g.bays.map(bayToPanel) : [];
     return {
       id: String(g.id || U.uid()),
       name: String(g.name || '棚割'),
@@ -99,24 +129,18 @@ const Store = (() => {
       note: String(g.note || ''),
       updatedAt: U.num(g.updatedAt, Date.now()),
       updatedBy: String(g.updatedBy || ''),
-      bays: (Array.isArray(g.bays) ? g.bays : []).map((b) => ({
-        id: String(b.id || U.uid()),
-        name: String(b.name || ''),
-        width: n(b.width, 900, 100, 10000),
-        height: n(b.height, 1800, 300, 5000),
-        depth: n(b.depth, 450, 50, 3000),
-        base: n(b.base, 100, 0, 1000),
-        shelves: (Array.isArray(b.shelves) ? b.shelves : []).map((s) => ({
-          id: String(s.id || U.uid()),
-          type: s.type === 'hook' ? 'hook' : 'shelf',
-          height: n(s.height, 300, 20, 5000),
-          hookLength: n(s.hookLength, 150, 10, 1000),
-          items: (Array.isArray(s.items) ? s.items : []).map((i) => ({
-            id: String(i.id || U.uid()),
-            productId: String(i.productId || ''),
-            facings: n(i.facings, 1, 1, 99),
-            stack: n(i.stack, 1, 1, 99),
-          })),
+      panels: panels.map((p) => sortParts({
+        id: String(p.id || U.uid()),
+        name: String(p.name || ''),
+        width: n(p.width, 900, 300, 3000),
+        height: n(p.height, 1500, 600, 3000),
+        parts: (Array.isArray(p.parts) ? p.parts : []).map((x) => ({
+          id: String(x.id || U.uid()),
+          type: x.type === 'hook' ? 'hook' : 'shelf',
+          y: n(x.y, 300, 0, 3000),
+          depth: n(x.depth, 300, 50, 1000),
+          length: n(x.length, 150, 30, 500),
+          items: normalizeItems(x.items),
         })),
       })),
     };
@@ -128,17 +152,23 @@ const Store = (() => {
     return body12 + ((10 - (sum % 10)) % 10);
   }
 
-  function sampleImage(kind, color, label) {
-    const svg = `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 140' preserveAspectRatio='none'>`
-      + `<rect width='100' height='140' rx='8' fill='${color}'/>`
-      + `<rect x='6' y='14' width='88' height='120' rx='6' fill='#fff' fill-opacity='.45'/>`
-      + `<circle cx='50' cy='7' r='3.5' fill='#fff'/>`
-      + `<circle cx='50' cy='58' r='25' fill='#fff'/>`
-      + `<circle cx='41' cy='55' r='3.6' fill='#2b2b33'/><circle cx='59' cy='55' r='3.6' fill='#2b2b33'/>`
-      + `<path d='M43 66 Q50 72 57 66' stroke='#2b2b33' stroke-width='2.6' fill='none' stroke-linecap='round'/>`
-      + `<circle cx='36' cy='65' r='4' fill='#ff8fa3' fill-opacity='.6'/><circle cx='64' cy='65' r='4' fill='#ff8fa3' fill-opacity='.6'/>`
-      + `<text x='50' y='104' font-size='15' text-anchor='middle' font-weight='700' fill='#222' font-family='sans-serif'>${label}</text>`
-      + `<text x='50' y='123' font-size='9.5' text-anchor='middle' fill='#333' font-family='sans-serif'>${kind}</text></svg>`;
+  /** サンプル画像。商品の縦横比に合わせて作る（棚割図では画像の比率を変えずに表示するため） */
+  function sampleImage(kind, color, label, w, h) {
+    const H = Math.round((100 * h) / w);
+    const k = Math.min(1, H / 140);
+    const cy = H * 0.42;
+    const r = 25 * k;
+    const svg = `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 ${H}'>`
+      + `<rect width='100' height='${H}' rx='8' fill='${color}'/>`
+      + `<rect x='6' y='${10 * k + 4}' width='88' height='${H - 10 * k - 10}' rx='6' fill='#fff' fill-opacity='.45'/>`
+      + `<circle cx='50' cy='${7 * k}' r='${3.5 * k}' fill='#fff'/>`
+      + `<g transform='translate(50 ${cy}) scale(${k})'>`
+      + `<circle r='25' fill='#fff'/>`
+      + `<circle cx='-9' cy='-3' r='3.6' fill='#2b2b33'/><circle cx='9' cy='-3' r='3.6' fill='#2b2b33'/>`
+      + `<path d='M-7 8 Q0 14 7 8' stroke='#2b2b33' stroke-width='2.6' fill='none' stroke-linecap='round'/>`
+      + `<circle cx='-14' cy='7' r='4' fill='#ff8fa3' fill-opacity='.6'/><circle cx='14' cy='7' r='4' fill='#ff8fa3' fill-opacity='.6'/></g>`
+      + `<text x='50' y='${cy + r + 21 * k}' font-size='${15 * k}' text-anchor='middle' font-weight='700' fill='#222' font-family='sans-serif'>${label}</text>`
+      + `<text x='50' y='${cy + r + 36 * k}' font-size='${9.5 * k}' text-anchor='middle' fill='#333' font-family='sans-serif'>${kind}</text></svg>`;
     return 'data:image/svg+xml,' + encodeURIComponent(svg);
   }
 
@@ -165,7 +195,7 @@ const Store = (() => {
         title, character: opts.character ?? chara, kind, sales: opts.sales || '通常',
         maker: 'サンプル商事', price: prices[kind], release: '2026-11-20',
         ...KINDS[kind],
-        image: sampleImage(short[kind] || kind, color, label),
+        image: sampleImage(short[kind] || kind, color, label, KINDS[kind].width, KINDS[kind].height),
       });
       seq++;
       products.push(p);
@@ -183,26 +213,33 @@ const Store = (() => {
     }
     add('缶バッジ', null, { title: 'もりのもふもふ', color: '#e6c3a5', label: '全5種', character: '', sales: 'ブラインド', name: 'もりのもふもふ トレーディング缶バッジ（全5種）' });
 
-    const pg = makePlanogram({ name: 'サンプル：キャラクターグッズ壁面', store: '本店 2F', bays: 2, hooks: 3, shelves: 2 });
-    pg.bays.forEach((b) => {
-      [250, 250, 330, 320, 550].forEach((h, i) => { b.shelves[i].height = h; });
-    });
-    pg.bays[0].name = 'ほしぞらパレット';
-    pg.bays[1].name = 'もりのもふもふ';
-    const place = (bi, si, list) => {
-      pg.bays[bi].shelves[si].items = list.map(([k, f, s = 1]) => makeItem(by[k], f, s));
+    const pg = makePlanogram({ name: 'サンプル：キャラクターグッズ パネル什器', store: '本店 2F', panels: 2, width: 900, height: 1500 });
+    const build = (panel, name, parts) => {
+      panel.name = name;
+      panel.parts = parts.map(([type, y, list]) => {
+        const part = makePart(type, y);
+        part.items = list.map(([k, f, st = 1]) => makeItem(by[k], f, st));
+        return part;
+      });
+      sortParts(panel);
     };
-    place(0, 0, [['アクリルキーホルダー:ルナ', 2], ['アクリルキーホルダー:ソラ', 2], ['アクリルキーホルダー:ヒナタ', 2],
-      ['ステッカー:ルナ', 2], ['ステッカー:ソラ', 2], ['ステッカー:ヒナタ', 2]]);
-    place(0, 1, [['アクリルスタンド:ルナ', 3], ['アクリルスタンド:ソラ', 3], ['アクリルスタンド:ヒナタ', 3]]);
-    place(0, 2, [['缶バッジ:全6種', 6], ['クリアファイル:集合', 2]]);
-    place(0, 3, [['トレーディングBOX:10個入', 4, 2]]);
-    place(0, 4, [['ぬいぐるみ:ルナ', 3, 2], ['ぬいぐるみ:ソラ', 3, 2]]);
-    place(1, 0, [['アクリルキーホルダー:くまお', 3], ['アクリルキーホルダー:うさこ', 3]]);
-    place(1, 1, [['ラバーストラップ:くまお', 3], ['ラバーストラップ:うさこ', 3]]);
-    place(1, 2, [['マスコット:くまお', 4], ['マスコット:うさこ', 4]]);
-    place(1, 3, [['ミニタオル:くまお', 2], ['ミニタオル:うさこ', 2]]);
-    place(1, 4, [['ぬいぐるみ:くまお', 3, 2], ['ぬいぐるみ:うさこ', 3, 2]]);
+    // 商品名を下に表示するので、段の間は商品の高さ＋名前の分を空けている
+    build(pg.panels[0], 'ほしぞらパレット', [
+      ['hook', 1450, [['アクリルキーホルダー:ルナ', 2], ['アクリルキーホルダー:ソラ', 2], ['アクリルキーホルダー:ヒナタ', 2],
+        ['ステッカー:ルナ', 2], ['ステッカー:ソラ', 2], ['ステッカー:ヒナタ', 2]]],
+      ['hook', 1225, [['アクリルスタンド:ルナ', 3], ['アクリルスタンド:ソラ', 3], ['アクリルスタンド:ヒナタ', 3]]],
+      ['hook', 975, [['缶バッジ:全6種', 6]]],
+      ['shelf', 575, [['トレーディングBOX:10個入', 4]]],
+      ['shelf', 300, [['ぬいぐるみ:ルナ', 3], ['ぬいぐるみ:ソラ', 3]]],
+      ['shelf', 100, [['トレーディングBOX:10個入', 2]]],
+    ]);
+    build(pg.panels[1], 'もりのもふもふ', [
+      ['hook', 1450, [['アクリルキーホルダー:くまお', 3], ['アクリルキーホルダー:うさこ', 3], ['缶バッジ:全5種', 4]]],
+      ['hook', 1225, [['ラバーストラップ:くまお', 3], ['ラバーストラップ:うさこ', 3]]],
+      ['hook', 1000, [['マスコット:くまお', 4], ['マスコット:うさこ', 4]]],
+      ['shelf', 400, [['ミニタオル:くまお', 2], ['ミニタオル:うさこ', 2]]],
+      ['shelf', 100, [['ぬいぐるみ:くまお', 3], ['ぬいぐるみ:うさこ', 3]]],
+    ]);
     return { products, planograms: [pg] };
   }
 
@@ -363,7 +400,7 @@ const Store = (() => {
     canRedo: () => redoStack.length > 0,
     clearHistory: () => { undoStack = []; redoStack = []; },
     subscribe: (fn) => listeners.push(fn),
-    makeShelf, makeBay, makePlanogram, makeItem, normalizeProduct, normalizePlanogram, sampleData,
+    makePart, makePanel, makePlanogram, makeItem, sortParts, snap, GEO, normalizeProduct, normalizePlanogram, sampleData,
     KINDS, SALES, LocalBackend, LOCAL_KEY,
   };
 })();

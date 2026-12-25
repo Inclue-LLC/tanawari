@@ -8,13 +8,28 @@
 </head>
 <body>
   <header class="topbar">
-    <div class="brand">棚割作成ツール</div>
+    <div class="brand">棚割</div>
 
-    <div class="group">
+    <!-- 棚割情報（切り替え・名称・店舗・メモ） -->
+    <div class="pg-info">
       <select id="pg-select" title="棚割を切り替え"></select>
-      <button data-action="pg-new" title="棚割を新規作成">新規</button>
-      <button data-action="pg-duplicate" title="表示中の棚割を複製">複製</button>
-      <button data-action="pg-delete" class="ghost danger-text" title="表示中の棚割を削除">削除</button>
+      <input id="pg-name" class="inline-input name" data-pg-field="name" placeholder="棚割名" title="棚割名">
+      <input id="pg-store" class="inline-input" data-pg-field="store" placeholder="店舗・売場" title="店舗・売場">
+      <div class="memo-wrap">
+        <button id="btn-memo" data-action="memo-toggle" class="small" title="メモ">メモ</button>
+        <div class="memo-pop" id="memo-pop" hidden>
+          <textarea id="pg-note" data-pg-field="note" rows="4" placeholder="実施期間、展開する新商品、変更理由など"></textarea>
+          <div class="memo-meta" id="pg-meta"></div>
+        </div>
+      </div>
+      <button data-action="pg-new" class="small" title="棚割を新規作成">＋ 新規</button>
+      <details class="menu mini">
+        <summary title="棚割の操作">…</summary>
+        <div class="menu-body">
+          <button data-action="pg-duplicate">この棚割を複製</button>
+          <button data-action="pg-delete" class="danger-text">この棚割を削除</button>
+        </div>
+      </details>
     </div>
 
     <div class="group">
@@ -27,22 +42,12 @@
       <button data-action="view-table" id="tab-table" role="tab">棚割表</button>
     </div>
 
-    <div class="group">
-      <label class="inline" title="画像のない商品と枠の色分け">色分け
-        <select id="color-by">
-          <option value="title">作品</option>
-          <option value="character">キャラクター</option>
-          <option value="kind">商品種別</option>
-        </select>
-      </label>
-      <label class="inline check"><input type="checkbox" id="show-images"> 画像</label>
+    <div class="group zoom">
+      <input type="range" id="zoom" min="0.1" max="1.5" step="0.01" title="縮尺（Ctrl + マウスホイールでも変更できます）">
+      <button data-action="zoom-fit" class="small" title="全体が収まるように表示">全体</button>
     </div>
 
-    <div class="group zoom">
-      <input type="range" id="zoom" min="0.08" max="1.5" step="0.01" title="縮尺（Ctrl + マウスホイールでも変更できます）">
-      <span id="zoom-label" class="mono"></span>
-      <button data-action="zoom-fit" title="全体が収まるように表示">全体</button>
-    </div>
+    <button data-action="export-images" class="primary small" title="パネル 1 台ごとに PNG 画像で保存（お店への送付用）">⬇ 画像で保存</button>
 
     <details class="menu">
       <summary>ファイル ▾</summary>
@@ -50,6 +55,7 @@
         <div class="menu-label">棚割</div>
         <button data-action="export-json">棚割を書き出し (JSON)</button>
         <button data-action="import-json">棚割を読み込み (JSON)</button>
+        <button data-action="export-images">棚割図を画像で保存（パネルごと）</button>
         <button data-action="export-table-csv">棚割表を CSV 出力</button>
         <button data-action="print">印刷 / PDF 保存</button>
         <div class="menu-label">全データ</div>
@@ -62,9 +68,34 @@
   </header>
 
   <main class="layout">
+    <!-- 左：パーツと設定 -->
+    <aside class="leftbar">
+      <section class="parts" id="parts-palette" title="パーツをパネルにドラッグ。付けたパーツをここに戻すと外せます">
+        <h2>パーツ</h2>
+        <div class="part-card" draggable="true" data-new-part="shelf">
+          <span class="part-icon shelf-icon"></span>
+          <span><b>棚板</b><small>商品を置く</small></span>
+        </div>
+        <div class="part-card" draggable="true" data-new-part="hook">
+          <span class="part-icon hook-icon"><i></i><i></i><i></i></span>
+          <span><b>フックバー</b><small>商品を吊るす</small></span>
+        </div>
+        <p class="hint">パネルにドラッグして取り付け。付けたパーツはドラッグで上下に動かせます。ここに戻すと外れます。</p>
+      </section>
+      <section class="inspector" id="inspector"></section>
+    </aside>
+
+    <!-- 中央：パネル -->
+    <section class="workspace">
+      <div class="print-title" id="print-title"></div>
+      <div id="canvas" class="canvas"></div>
+      <div id="table-view" class="table-view" hidden></div>
+    </section>
+
+    <!-- 右：商品 -->
     <aside class="sidebar">
       <div class="side-head">
-        <h2>商品マスタ <small id="product-count"></small></h2>
+        <h2>商品 <small id="product-count"></small></h2>
         <button data-action="product-new" class="primary small">＋ 商品追加</button>
       </div>
       <div class="side-filter">
@@ -73,30 +104,21 @@
           <select id="filter-title" title="作品で絞り込み"></select>
           <select id="filter-kind" title="商品種別で絞り込み"></select>
         </div>
-        <label class="check"><input type="checkbox" id="filter-unplaced"> この棚割で未配置の商品のみ</label>
+        <label class="check"><input type="checkbox" id="filter-unplaced"> 未配置の商品のみ</label>
       </div>
-      <p class="hint">商品を棚へドラッグして配置。クリックで配置箇所を強調、ダブルクリックで編集。</p>
       <div id="product-list" class="product-list"></div>
       <div class="side-foot">
         <button data-action="products-import" class="small">CSV 取込</button>
         <button data-action="products-export" class="small">CSV 出力</button>
         <button data-action="images-bulk" class="small" title="ファイル名を JAN コードまたは品番にした画像をまとめて登録">画像一括登録</button>
-        <button data-action="products-template" class="small ghost">取込用テンプレート</button>
+        <button data-action="products-template" class="small ghost">テンプレート</button>
       </div>
     </aside>
-
-    <section class="workspace">
-      <div class="print-title" id="print-title"></div>
-      <div id="canvas" class="canvas"></div>
-      <div id="table-view" class="table-view" hidden></div>
-    </section>
-
-    <aside class="inspector" id="inspector"></aside>
   </main>
 
   <footer class="statusbar" id="statusbar"></footer>
 
-  <div id="drop-indicator" class="drop-indicator" hidden></div>
+  <div id="drop-indicator" class="drop-indicator" hidden><span></span></div>
   <div id="toast" class="toast" hidden></div>
 
   <!-- ログイン（クラウドモード） -->
@@ -123,8 +145,7 @@
             <button type="button" data-action="image-pick" class="small">画像を選択</button>
             <button type="button" data-action="image-clear" class="small ghost danger-text" id="image-clear">画像を外す</button>
           </div>
-          <button type="button" data-action="image-fit-height" class="small" id="image-fit-height" title="画像の縦横比と幅から高さを計算します">縦横比から高さを計算</button>
-          <p class="hint tight">正面の画像を推奨。自動で縮小して保存します。</p>
+          <p class="hint tight">正面の画像を推奨。棚割図では入力した寸法の枠の中に、画像を縦横比そのままで表示します。コピーした画像の貼り付け（Ctrl+V）もできます。</p>
           <input type="hidden" name="image">
         </div>
         <div class="form-grid">
@@ -141,8 +162,8 @@
           <span></span>
           <label>幅 W (mm) <span class="req">*</span><input name="width" type="number" min="1" step="1" required></label>
           <label>高さ H (mm) <span class="req">*</span><input name="height" type="number" min="1" step="1" required></label>
-          <label>奥行 D (mm)<input name="depth" type="number" min="1" step="1"></label>
-          <p class="hint tight span2" id="kind-hint">寸法はパッケージ（台紙・ヘッダー）込み。商品種別を選ぶと標準サイズが入ります。</p>
+          <label>奥行・厚さ D (mm)<input name="depth" type="number" min="1" step="1"></label>
+          <p class="hint tight span2">寸法はパッケージ（台紙・ヘッダー）込み。商品種別を選ぶと標準サイズが入ります。</p>
         </div>
       </div>
       <p class="form-error" id="product-error"></p>
@@ -165,25 +186,13 @@
     <form method="dialog" id="pg-form">
       <h3>棚割を新規作成</h3>
       <div class="form-grid">
-        <label class="span2">什器のひな形
-          <select name="preset" id="pg-preset">
-            <option value="wall">壁面 有孔ボード（フック 5 段）W900×H1800</option>
-            <option value="mix" selected>フック 3 段 ＋ 棚 2 段 W900×H1800</option>
-            <option value="gondola">ゴンドラ棚（棚 5 段）W900×H1800</option>
-            <option value="end">エンド（フック 2 段 ＋ 棚 3 段）W600×H1500</option>
-            <option value="counter">レジ前 小型什器（フック 3 段）W450×H900</option>
-          </select>
-        </label>
         <label class="span2">棚割名 <span class="req">*</span><input name="name" required value="新しい棚割"></label>
         <label class="span2">店舗・売場<input name="store" placeholder="例：〇〇店 2F グッズ"></label>
-        <label>本数（什器の数）<input name="bays" type="number" min="1" max="40" value="3" required></label>
+        <label>パネルの数<input name="panels" type="number" min="1" max="30" value="1" required></label>
         <span></span>
-        <label>フック段数<input name="hooks" type="number" min="0" max="20" value="3" required></label>
-        <label>棚段数<input name="shelves" type="number" min="0" max="15" value="2" required></label>
-        <label>幅 (mm)<input name="width" type="number" min="100" step="10" value="900" required></label>
-        <label>高さ (mm)<input name="height" type="number" min="300" step="10" value="1800" required></label>
-        <label>奥行 (mm)<input name="depth" type="number" min="50" step="10" value="450" required></label>
-        <label>ベース高 (mm)<input name="base" type="number" min="0" step="10" value="100" required></label>
+        <label>パネルの幅 (mm)<input name="width" type="number" min="300" max="3000" step="10" value="900" required></label>
+        <label>パネルの高さ (mm)<input name="height" type="number" min="600" max="3000" step="10" value="1500" required></label>
+        <p class="hint tight span2">サイズは後から変更できます。最下段に棚板が 1 枚付いた状態で作成します。</p>
       </div>
       <div class="dialog-actions">
         <span class="spacer"></span>

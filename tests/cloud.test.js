@@ -36,30 +36,35 @@ async function signIn(browser, email, errors) {
   await b.waitForTimeout(300);
   check('B に同じ棚割が見える', (await b.locator('.item').count()) === (await a.locator('.item').count()));
 
-  const rowA = a.locator('.bay').nth(1).locator('.shelf').nth(0);
-  const rowB = b.locator('.bay').nth(1).locator('.shelf').nth(0);
-  const n = await rowA.locator('.item').count();
-  await a.locator('.product').first().dragTo(rowA);
-  await b.waitForFunction((want) => document.querySelectorAll('.bay')[1].querySelectorAll('.shelf')[0].querySelectorAll('.item').length === want, n + 1, { timeout: 10000 });
+  // パネル 2 の最上段フックバー（床から 1450mm）の下に商品をドラッグ
+  const countIn = (page) => page.locator('.panel').nth(1).locator('.item').count();
+  const n = await countIn(a);
+  const scale = Number(await a.inputValue('#zoom'));
+  const bodyA = a.locator('.panel-body').nth(1);
+  const w = (await bodyA.boundingBox()).width;
+  await a.locator('.product').first().dragTo(bodyA, { targetPosition: { x: w - 20, y: (1500 - 1400) * scale } });
+  const waitB = (want) => b.waitForFunction((x) => document.querySelectorAll('.panel')[1].querySelectorAll('.item').length === x, want, { timeout: 10000 });
+  await waitB(n + 1);
   check('A の変更が B にリアルタイム反映', true);
   check('B に更新者の通知', (await b.textContent('#toast')).includes('alice@inclue-llc.jp'));
 
   await b.click('[data-action=product-new]');
   await b.fill('#product-form [name=name]', 'クラウド画像テスト');
   await b.fill('#product-form [name=width]', '80');
+  await b.fill('#product-form [name=height]', '200');
   const [fc] = await Promise.all([b.waitForEvent('filechooser'), b.click('#image-drop')]);
   await fc.setFiles(fixture('2000000000015.png'));
   await b.waitForSelector('#image-preview:not([hidden])', { timeout: 15000 });
   check('画像を Cloud Storage にアップロード', (await b.inputValue('#product-form [name=image]')).includes('/o/images%2F'));
-  check('縦横比から高さを自動入力', (await b.inputValue('#product-form [name=height]')) === '120');
+  check('画像の縦横比で入力済みの寸法を変えない', (await b.inputValue('#product-form [name=height]')) === '200');
   await b.click('#product-form button.primary');
   const row = a.locator('.product', { hasText: 'クラウド画像テスト' });
   await row.waitFor({ timeout: 10000 });
   check('B が登録した商品と画像が A に表示', await row.locator('img').evaluate((i) => new Promise((r) => (i.complete ? r(i.naturalWidth > 0) : i.addEventListener('load', () => r(true))))));
 
   await a.click('#btn-undo');
-  await b.waitForFunction((want) => document.querySelectorAll('.bay')[1].querySelectorAll('.shelf')[0].querySelectorAll('.item').length === want, n, { timeout: 10000 });
-  check('A の「元に戻す」も B に反映', (await rowB.locator('.item').count()) === n);
+  await waitB(n);
+  check('A の「元に戻す」も B に反映', (await countIn(b)) === n);
 
   check('JS エラーなし', errors.length === 0, errors.join(' / '));
   await browser.close();

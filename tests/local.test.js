@@ -13,24 +13,86 @@ const { ROOT, chromium, check, finish, newPage, fixture } = require('./helpers')
   await page.waitForSelector('.item');
   console.log('ローカルモード');
 
-  check('サンプルの画像が棚に表示される', (await page.locator('.item.has-image').count()) > 10);
+  check('サンプルの画像がパネルに表示される', (await page.locator('.item.has-image').count()) > 10);
+  check('商品名が画像の下に表示される', (await page.locator('.item-name').count()) === (await page.locator('.item').count()));
   check('サンプルに警告がない', (await page.textContent('#statusbar')).includes('問題なし'));
 
-  const hookRow = page.locator('.bay').nth(1).locator('.shelf').nth(1);
-  const before = await hookRow.locator('.item').count();
-  await page.locator('.product').first().dragTo(hookRow);
-  await page.waitForTimeout(150);
-  check('商品をフック段にドラッグで配置', (await hookRow.locator('.item').count()) === before + 1);
-  check('配置した商品がフック扱い', (await page.textContent('#inspector h3')).includes('フック'));
+  const scale = Number(await page.inputValue('#zoom'));
+  const body = page.locator('.panel-body').first();
+  const box = await body.boundingBox();
+  const at = (mm) => ({ x: box.width / 2, y: (1500 - mm) * scale }); // パネル 1（高さ 1500）の床から mm の位置
+  const parts = () => page.locator('.panel').first().locator('.part').count();
 
+  // 左のパーツをパネルにドラッグ
+  const n0 = await parts();
+  await page.locator('[data-new-part=shelf]').dragTo(body, { targetPosition: at(800) });
+  await page.waitForTimeout(150);
+  check('棚板をドラッグでパネルに取り付け', (await parts()) === n0 + 1);
+  check('取り付けた棚板が選択される', (await page.textContent('#inspector h3')).includes('棚板'));
+  const y1 = Number(await page.inputValue('input[data-field="part.y"]'));
+  check('高さは 25mm 単位', y1 % 25 === 0 && Math.abs(y1 - 800) <= 50, `${y1}mm`);
+  await page.keyboard.press('ArrowUp');
+  await page.waitForTimeout(100);
+  check('↑ キーで 25mm 上へ', Number(await page.inputValue('input[data-field="part.y"]')) === y1 + 25);
+  const partId = await page.locator('.part.selected').getAttribute('data-part');
+  await page.locator(`.part[data-part="${partId}"]`).dragTo(body, { targetPosition: at(750) });
+  await page.waitForTimeout(150);
+  const y2 = Number(await page.inputValue('input[data-field="part.y"]'));
+  check('棚板をドラッグで上下に移動', Math.abs(y2 - 750) <= 50 && y2 !== y1 + 25, `${y2}mm`);
+
+  // 商品を付けたばかりの棚板へ
+  await page.locator('.product').first().dragTo(body, { targetPosition: at(y2 + 40) });
+  await page.waitForTimeout(150);
+  check('商品を棚板にドラッグで配置', (await page.textContent('#inspector h3')).includes(`棚板（${y2}mm）`));
   await page.keyboard.press('+');
   await page.waitForTimeout(100);
   check('+ キーでフェイスが増える', (await page.inputValue('input[data-field="item.facings"]')) === '2');
+  const items = await page.locator('.item').count();
   await page.keyboard.press('Delete');
   await page.waitForTimeout(100);
   await page.keyboard.press('Control+z');
   await page.waitForTimeout(100);
-  check('Delete と元に戻す', (await hookRow.locator('.item').count()) === before + 1);
+  check('Delete と元に戻す', (await page.locator('.item').count()) === items);
+
+  // フックバーをクリックで追加 → パーツ一覧に戻して外す
+  await page.click('.panel-head >> nth=1');
+  await page.click('[data-new-part=hook]');
+  await page.waitForTimeout(150);
+  check('クリックで選択中のパネルにフックバーを追加', (await page.textContent('#inspector h3')).includes('フックバー') && (await page.textContent('#inspector h3')).includes('パネル2'));
+  const hookId = await page.locator('.part.selected').getAttribute('data-part');
+  await page.locator(`.part[data-part="${hookId}"]`).dragTo(page.locator('#parts-palette'));
+  await page.waitForTimeout(150);
+  check('パーツ一覧へドラッグで外す', (await page.locator(`.part[data-part="${hookId}"]`).count()) === 0);
+
+  // パネルのサイズ変更
+  await page.click('.panel-head >> nth=0');
+  await page.fill('input[data-field="panel.width"]', '1200');
+  await page.press('input[data-field="panel.width"]', 'Enter');
+  await page.waitForTimeout(150);
+  check('パネルの幅を変更', (await page.textContent('.panel-head >> nth=0')).includes('W1,200'));
+
+  // ヘッダーで棚割名を変更
+  await page.fill('#pg-name', '春の新作 展開');
+  await page.press('#pg-name', 'Enter');
+  await page.waitForTimeout(150);
+  check('ヘッダーで棚割名を変更', (await page.textContent('#pg-select')).includes('春の新作 展開'));
+
+  // 画像で保存（パネルごと）
+  const pngs = [];
+  page.on('download', (d) => pngs.push(d));
+  await page.click('[data-action=export-images]');
+  await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('保存しました'));
+  await page.waitForTimeout(300);
+  const head = pngs.length ? fs.readFileSync(await pngs[0].path()).subarray(0, 4).toString('hex') : '';
+  check('全パネルを 1 台ずつ PNG で保存', pngs.length === 2 && head === '89504e47', `${pngs.length} 件`);
+  page.removeAllListeners('download');
+
+  // 以前の形式（ゴンドラ・段）の変換
+  const migrated = await page.evaluate(() => Store.normalizePlanogram({
+    name: 'old', bays: [{ width: 900, height: 1800, depth: 450, base: 100, shelves: [
+      { type: 'hook', height: 300, hookLength: 150, items: [] }, { type: 'shelf', height: 400, items: [] }] }],
+  }));
+  check('以前の形式のデータをパネルに変換', migrated.panels[0].parts.map((x) => `${x.type}:${x.y}`).join(',') === 'hook:800,shelf:125');
 
   await page.click('[data-action=product-new]');
   await page.fill('#product-form [name=name]', 'テスト アクスタ');
@@ -50,12 +112,12 @@ const { ROOT, chromium, check, finish, newPage, fixture } = require('./helpers')
   await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('登録しました'));
   check('画像一括登録（JAN 一致 1 件・不一致 1 件）', (await page.textContent('#toast')).includes('1 件登録'));
 
-  await page.click('.menu summary');
+  await page.click('details.menu:not(.mini) summary');
   const [dl] = await Promise.all([page.waitForEvent('download'), page.click('[data-action=export-json]')]);
   const file = path.join(os.tmpdir(), `tanawari-export-${Date.now()}.json`);
   fs.copyFileSync(await dl.path(), file);
   check('棚割の書き出しに画像が埋め込まれる', fs.readFileSync(file, 'utf8').includes('data:image/webp'));
-  await page.click('.menu summary');
+  await page.click('details.menu:not(.mini) summary');
   const [fc3] = await Promise.all([page.waitForEvent('filechooser'), page.click('[data-action=import-json]')]);
   await fc3.setFiles(file);
   await page.waitForFunction(() => document.querySelectorAll('#pg-select option').length === 2);

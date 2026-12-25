@@ -4,16 +4,15 @@
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => [...r.querySelectorAll(s)];
   const { esc, fmt } = U;
+  const G = Store.GEO;
 
   // ---------- UI 状態（履歴に残さない） ----------
   const PREF_KEY = 'tanawari.ui';
   const prefs = (() => { try { return JSON.parse(localStorage.getItem(PREF_KEY)) || {}; } catch { return {}; } })();
   const ui = {
-    scale: U.clamp(U.num(prefs.scale, 0.35), 0.08, 1.5),
+    scale: U.clamp(U.num(prefs.scale, 0.4), 0.1, 1.5),
     view: prefs.view === 'table' ? 'table' : 'chart',
-    colorBy: ['title', 'character', 'kind'].includes(prefs.colorBy) ? prefs.colorBy : 'title',
-    showImages: prefs.showImages !== false,
-    selection: null, // { type: 'item' | 'shelf' | 'bay', id }
+    selection: null, // { type: 'item' | 'part' | 'panel', id }
     highlight: null, // productId
     search: '',
     filterTitle: '',
@@ -21,101 +20,143 @@
     unplaced: false,
   };
   const savePrefs = () => {
-    try {
-      localStorage.setItem(PREF_KEY, JSON.stringify({ scale: ui.scale, view: ui.view, colorBy: ui.colorBy, showImages: ui.showImages }));
-    } catch { /* 保存できない環境では無視 */ }
+    try { localStorage.setItem(PREF_KEY, JSON.stringify({ scale: ui.scale, view: ui.view })); } catch { /* 保存できない環境では無視 */ }
   };
 
   let started = false;
-  let drag = null; // { type: 'product', productId } | { type: 'item', itemId }
+  /** { type: 'product', productId } | { type: 'item', itemId } | { type: 'newpart', partType } | { type: 'part', partId, grab } */
+  let drag = null;
   let editingProductId = null;
   let uploading = 0;
   let cloudStatus = { pending: 0, error: null };
 
   const el = {
     pgSelect: $('#pg-select'), canvas: $('#canvas'), table: $('#table-view'),
-    inspector: $('#inspector'), productList: $('#product-list'), search: $('#product-search'),
+    inspector: $('#inspector'), palette: $('#parts-palette'), productList: $('#product-list'), search: $('#product-search'),
     filterTitle: $('#filter-title'), filterKind: $('#filter-kind'), unplaced: $('#filter-unplaced'),
-    status: $('#statusbar'), zoom: $('#zoom'), zoomLabel: $('#zoom-label'), indicator: $('#drop-indicator'),
-    toast: $('#toast'), colorBy: $('#color-by'), showImages: $('#show-images'),
+    status: $('#statusbar'), zoom: $('#zoom'), indicator: $('#drop-indicator'), toast: $('#toast'),
     productDialog: $('#product-dialog'), productForm: $('#product-form'),
     pgDialog: $('#pg-dialog'), pgForm: $('#pg-form'), printTitle: $('#print-title'),
-    auth: $('#auth-screen'), userBox: $('#user-box'),
+    auth: $('#auth-screen'), userBox: $('#user-box'), memo: $('#memo-pop'),
   };
 
-  // ---------- 参照・計算 ----------
+  // ---------- 参照 ----------
   const plan = () => Store.current();
   const productMap = () => new Map(Store.products.map((p) => [p.id, p]));
+  const eachPart = (pg, fn) => pg.panels.forEach((panel, pi) => panel.parts.forEach((part, ki) => fn(part, panel, pi, ki)));
+  const eachItem = (pg, fn) => eachPart(pg, (part, panel) => part.items.forEach((it) => fn(it, part, panel)));
 
   function locateItem(pg, id) {
-    if (!pg) return null;
-    for (let bi = 0; bi < pg.bays.length; bi++) {
-      const bay = pg.bays[bi];
-      for (let si = 0; si < bay.shelves.length; si++) {
-        const shelf = bay.shelves[si];
-        const index = shelf.items.findIndex((i) => i.id === id);
-        if (index >= 0) return { bay, shelf, bi, si, index, item: shelf.items[index] };
-      }
-    }
-    return null;
+    let r = null;
+    if (pg) eachPart(pg, (part, panel, pi, ki) => {
+      const index = part.items.findIndex((i) => i.id === id);
+      if (index >= 0 && !r) r = { panel, part, pi, ki, index, item: part.items[index] };
+    });
+    return r;
   }
-  function locateShelf(pg, id) {
-    if (!pg) return null;
-    for (let bi = 0; bi < pg.bays.length; bi++) {
-      const si = pg.bays[bi].shelves.findIndex((s) => s.id === id);
-      if (si >= 0) return { bay: pg.bays[bi], shelf: pg.bays[bi].shelves[si], bi, si };
-    }
-    return null;
+  function locatePart(pg, id) {
+    let r = null;
+    if (pg) eachPart(pg, (part, panel, pi, ki) => { if (part.id === id && !r) r = { panel, part, pi, ki }; });
+    return r;
   }
-  function locateBay(pg, id) {
-    if (!pg) return null;
-    const bi = pg.bays.findIndex((b) => b.id === id);
-    return bi >= 0 ? { bay: pg.bays[bi], bi } : null;
+  function locatePanel(pg, id) {
+    const pi = pg ? pg.panels.findIndex((p) => p.id === id) : -1;
+    return pi >= 0 ? { panel: pg.panels[pi], pi } : null;
+  }
+  /** 選択中のものが属するパネル */
+  function selectedPanel(pg) {
+    const s = ui.selection;
+    if (!pg || !s) return null;
+    if (s.type === 'panel') return locatePanel(pg, s.id);
+    const l = s.type === 'part' ? locatePart(pg, s.id) : locateItem(pg, s.id);
+    return l ? { panel: l.panel, pi: l.pi } : null;
   }
 
-  const isHook = (shelf) => shelf.type === 'hook';
-  const shelfUsed = (shelf, map) =>
-    shelf.items.reduce((a, it) => a + (map.get(it.productId)?.width || 0) * it.facings, 0);
-  /** 1 フェイスあたりの奥行方向の数（フックは掛け数、棚は奥行の列数） */
-  function depthCount(p, bay, shelf) {
+  // ---------- 寸法・計算（mm。y は床から上向き） ----------
+  const isHook = (part) => part.type === 'hook';
+  const thick = (part) => (isHook(part) ? G.BAR_T : G.SHELF_T);
+  const partName = (part) => (isHook(part) ? 'フックバー' : '棚板');
+  const yMin = (part) => G.BASE + thick(part);
+  const yMax = (panel) => panel.height - G.TOP;
+  const clampY = (panel, part, y) => U.clamp(Store.snap(y), yMin(part), yMax(panel));
+  const stackOf = (it, part) => (isHook(part) ? 1 : it.stack);
+  const partUsed = (part, map) => part.items.reduce((a, it) => a + (map.get(it.productId)?.width || 60) * it.facings, 0);
+  /** 1 フェイスあたりの奥行方向の数（フックバーは掛け数、棚板は奥行の列数） */
+  function depthCount(p, part) {
     if (!p || !(p.depth > 0)) return 1;
-    return Math.max(1, Math.floor((isHook(shelf) ? shelf.hookLength : bay.depth) / p.depth));
+    return Math.max(1, Math.floor((isHook(part) ? part.length : part.depth) / p.depth));
   }
-  const stackOf = (it, shelf) => (isHook(shelf) ? 1 : it.stack);
-  const qty = (it, p, bay, shelf) => it.facings * stackOf(it, shelf) * depthCount(p, bay, shelf);
-  const bayTotalHeight = (bay) => bay.base + bay.shelves.reduce((a, s) => a + s.height, 0);
-  const groupKey = (p) => p[ui.colorBy] || p.title || p.kind || p.name;
-  const colorOf = (p) => U.colorFor(groupKey(p));
-  const shortLabel = (p) => [p.character, p.kind].filter(Boolean).join(' ') || p.name;
-  const shelfLabel = (shelf) => (isHook(shelf) ? 'フック' : '棚');
+  const qty = (it, p, part) => it.facings * stackOf(it, part) * depthCount(p, part);
+  const colorOf = (p) => U.colorFor(p.title || p.kind || p.name);
+
+  /**
+   * 段に並ぶ商品の位置（mm）。商品は入力された寸法の枠で配置する。
+   * 棚板：板の上面に置き、上へ積む。フックバー：バーの下に吊るす。
+   */
+  function layout(part, map) {
+    let x = 0;
+    return part.items.map((it, index) => {
+      const p = map.get(it.productId);
+      const cw = p ? p.width : 60;
+      const ch = p ? p.height : 100;
+      const rows = stackOf(it, part);
+      const w = cw * it.facings;
+      const h = ch * rows;
+      const bottom = isHook(part) ? part.y - G.BAR_T - h : part.y;
+      const r = { it, p, index, x, w, h, cw, ch, cols: it.facings, rows, bottom, top: bottom + h };
+      x += w;
+      return r;
+    });
+  }
+  const overlaps = (a1, a2, b1, b2) => a1 < b2 && b1 < a2;
 
   function analyze(pg, map) {
     const warnings = [];
-    const r = { warnings, shelves: 0, faces: 0, used: 0, cap: 0, amount: 0, units: 0, sku: new Set() };
+    const bad = new Set(); // 問題のある part / item の id
+    const r = { warnings, bad, parts: 0, faces: 0, used: 0, cap: 0, amount: 0, units: 0, sku: new Set() };
     if (!pg) return { ...r, sku: 0, usage: 0 };
-    pg.bays.forEach((bay, bi) => {
-      const total = bayTotalHeight(bay);
-      if (total > bay.height) {
-        warnings.push({ type: 'bay', id: bay.id, msg: `${bi + 1}本目：段の合計高さ ${fmt(total)}mm が什器高 ${fmt(bay.height)}mm を超えています` });
-      }
-      bay.shelves.forEach((sh, si) => {
-        r.shelves++;
-        const u = shelfUsed(sh, map);
-        r.used += Math.min(u, bay.width);
-        r.cap += bay.width;
-        const where = `${bi + 1}本目 ${si + 1}段（${shelfLabel(sh)}）`;
-        if (u > bay.width) warnings.push({ type: 'shelf', id: sh.id, msg: `${where}：幅が ${fmt(u - bay.width)}mm はみ出しています` });
-        sh.items.forEach((it) => {
+    const warn = (type, id, msg) => { warnings.push({ type, id, msg }); bad.add(id); };
+    pg.panels.forEach((panel, pi) => {
+      const lays = panel.parts.map((part) => layout(part, map));
+      const top = yMax(panel);
+      panel.parts.forEach((part, ki) => {
+        r.parts++;
+        const where = `パネル${pi + 1} ${partName(part)}（${fmt(part.y)}mm）`;
+        if (part.y > top || part.y < yMin(part)) warn('part', part.id, `${where}：パネルの範囲外です`);
+        panel.parts.forEach((other, kj) => {
+          if (kj > ki && overlaps(part.y - thick(part), part.y, other.y - thick(other), other.y)) {
+            warn('part', part.id, `${where}：${partName(other)}（${fmt(other.y)}mm）と重なっています`);
+          }
+        });
+        const used = partUsed(part, map);
+        r.used += Math.min(used, panel.width);
+        r.cap += panel.width;
+        if (used > panel.width) warn('part', part.id, `${where}：幅が ${fmt(used - panel.width)}mm はみ出しています`);
+        lays[ki].forEach((L) => {
+          const { it, p } = L;
           r.faces += it.facings;
-          const p = map.get(it.productId);
-          if (!p) { warnings.push({ type: 'item', id: it.id, msg: `${where}：商品マスタにない商品があります` }); return; }
+          if (!p) { warn('item', it.id, `${where}：商品マスタにない商品があります`); return; }
           r.sku.add(p.id);
-          const q = qty(it, p, bay, sh);
+          const q = qty(it, p, part);
           r.units += q;
           r.amount += q * p.price;
-          if (p.height * stackOf(it, sh) > sh.height) warnings.push({ type: 'item', id: it.id, msg: `${where}：「${p.name}」が段の高さを超えています` });
-          if (isHook(sh) && p.depth > sh.hookLength) warnings.push({ type: 'item', id: it.id, msg: `${where}：「${p.name}」がフックの長さより厚いです` });
-          if (!isHook(sh) && p.depth > bay.depth) warnings.push({ type: 'item', id: it.id, msg: `${where}：「${p.name}」の奥行が棚より深いです` });
+          let hit = '';
+          if (L.top > top) hit = 'パネルの上端を超えています';
+          else if (L.bottom < 0) hit = '床に当たります';
+          else {
+            panel.parts.forEach((other, kj) => {
+              if (hit || kj === ki) return;
+              if (overlaps(L.bottom, L.top, other.y - thick(other), other.y)) {
+                hit = `${partName(other)}（${fmt(other.y)}mm）に当たっています`;
+                return;
+              }
+              const m = lays[kj].find((M) => overlaps(L.x, L.x + L.w, M.x, M.x + M.w) && overlaps(L.bottom, L.top, M.bottom, M.top));
+              if (m) hit = `「${m.p ? m.p.name : '不明な商品'}」と重なっています`;
+            });
+          }
+          if (hit) warn('item', it.id, `${where}：「${p.name}」が${hit}`);
+          if (isHook(part) && p.depth > part.length) warn('item', it.id, `${where}：「${p.name}」がフックの長さより厚いです`);
+          if (!isHook(part) && p.depth > part.depth) warn('item', it.id, `${where}：「${p.name}」の奥行が棚板より深いです`);
         });
       });
     });
@@ -144,8 +185,8 @@
     const s = ui.selection;
     if (s) {
       const ok = (s.type === 'item' && locateItem(pg, s.id))
-        || (s.type === 'shelf' && locateShelf(pg, s.id))
-        || (s.type === 'bay' && locateBay(pg, s.id));
+        || (s.type === 'part' && locatePart(pg, s.id))
+        || (s.type === 'panel' && locatePanel(pg, s.id));
       if (!ok) ui.selection = null;
     }
     if (ui.highlight && !Store.products.some((p) => p.id === ui.highlight)) ui.highlight = null;
@@ -159,7 +200,7 @@
     renderHeader(pg);
     renderProducts(pg);
     if (!pg) renderEmpty();
-    else if (ui.view === 'chart') renderChart(pg, map);
+    else if (ui.view === 'chart') renderChart(pg, map, stats);
     else renderTable(pg, map, stats);
     renderInspector(pg, map, stats);
     renderStatus(pg, stats);
@@ -170,6 +211,13 @@
     el.pgSelect.innerHTML = list.length
       ? list.map((p) => `<option value="${esc(p.id)}" ${pg && p.id === pg.id ? 'selected' : ''}>${esc(p.name)}${p.store ? `（${esc(p.store)}）` : ''}</option>`).join('')
       : '<option value="">（棚割がありません）</option>';
+    $$('[data-pg-field]').forEach((f) => {
+      f.disabled = !pg;
+      if (document.activeElement !== f) f.value = pg ? pg[f.dataset.pgField] : '';
+    });
+    $('#btn-memo').classList.toggle('has-memo', !!pg?.note);
+    $('#btn-memo').disabled = !pg;
+    $('#pg-meta').textContent = pg ? `最終更新 ${U.dateTime(pg.updatedAt)}${pg.updatedBy ? `（${pg.updatedBy}）` : ''}` : '';
     $('#btn-undo').disabled = !Store.canUndo();
     $('#btn-redo').disabled = !Store.canRedo();
     $('#tab-chart').classList.toggle('active', ui.view === 'chart');
@@ -179,11 +227,280 @@
     el.canvas.hidden = !!pg && ui.view !== 'chart';
     el.table.hidden = !pg || ui.view !== 'table';
     el.zoom.value = ui.scale;
-    el.zoomLabel.textContent = `1mm=${ui.scale.toFixed(2)}px`;
-    el.colorBy.value = ui.colorBy;
-    el.showImages.checked = ui.showImages;
     el.printTitle.textContent = pg ? `${pg.name}${pg.store ? ' ／ ' + pg.store : ''}　（${U.dateTime(pg.updatedAt)} 更新）` : '';
     document.title = pg ? `${pg.name} - 棚割作成ツール` : '棚割作成ツール';
+  }
+
+  function renderEmpty() {
+    el.canvas.innerHTML = `<div class="empty-state">
+      <h3>棚割がまだありません</h3>
+      <p>「＋ 新規」でパネル什器の棚割を作成するか、サンプルデータで操作を試してください。</p>
+      <div class="btn-row-inline">
+        <button data-action="pg-new" class="primary">新規作成</button>
+        <button data-action="load-sample">サンプルデータを追加</button>
+      </div>
+    </div>`;
+  }
+
+  /** 商品 1 件（フェイス × 積み段）。各マスは入力寸法の枠で、画像は縦横比を保ったまま枠内に収める */
+  function itemHTML(L, part, panel, s, stats) {
+    const { it, p } = L;
+    const sel = ui.selection || {};
+    const src = p ? Images.url(p.image) : '';
+    const hook = isHook(part);
+    const cls = [
+      'item', hook ? 'hang' : 'stand',
+      sel.type === 'item' && sel.id === it.id ? 'selected' : '',
+      stats.bad.has(it.id) ? 'bad' : '',
+      L.x + L.w > panel.width ? 'overflow' : '',
+      !p ? 'missing' : '',
+      src ? 'has-image' : '',
+      ui.highlight && p && ui.highlight === p.id ? 'highlight' : '',
+      ui.highlight && (!p || ui.highlight !== p.id) ? 'dim' : '',
+    ].filter(Boolean).join(' ');
+    const title = p
+      ? `${p.name}\n${[p.title, p.character, p.kind, p.sales].filter(Boolean).join(' ／ ')}\nJAN: ${p.jan || '-'}　${fmt(p.price)}円　W${p.width}×H${p.height}×D${p.depth}mm\n`
+        + (hook
+          ? `${it.facings}フェイス × 掛け数${depthCount(p, part)} = ${qty(it, p, part)}個`
+          : `${it.facings}フェイス × ${it.stack}段積み × 奥${depthCount(p, part)}列 = ${qty(it, p, part)}個`)
+      : '商品マスタにない商品';
+    const color = p ? colorOf(p) : '#bbb';
+    const style = `left:${(G.POST + L.x) * s}px;top:${(panel.height - L.top) * s}px;`
+      + `grid-template-columns:repeat(${L.cols},${L.cw * s}px);grid-auto-rows:${L.ch * s}px;--c:${color};`
+      + (src ? `--img:url("${U.cssUrl(src)}");` : `--fg:${U.textColor(color)};`);
+    const cells = '<span class="cell"></span>'.repeat(L.cols * L.rows);
+    const badge = it.facings > 1 || L.rows > 1 ? `<span class="item-f">${it.facings}F${L.rows > 1 ? `×${L.rows}` : ''}</span>` : '';
+    // 商品名は画像の下（棚板の商品は棚板の下）
+    const nameTop = (panel.height - (hook ? L.bottom : part.y - G.SHELF_T)) * s + 2;
+    const name = `<div class="item-name ${cls.includes('dim') ? 'dim' : ''}" data-item="${esc(it.id)}" style="left:${(G.POST + L.x) * s}px;top:${nameTop}px;width:${L.w * s}px">${esc(p ? p.name : '不明な商品')}</div>`;
+    return `<div class="${cls}" draggable="true" data-item="${esc(it.id)}" title="${esc(title)}" style="${esc(style)}">${cells}${badge}</div>${name}`;
+  }
+
+  function panelHTML(panel, pi, map, stats) {
+    const s = ui.scale;
+    const sel = ui.selection || {};
+    const W = (panel.width + G.POST * 2) * s;
+    const H = panel.height * s;
+    const parts = panel.parts.map((part) => {
+      const top = (panel.height - part.y) * s;
+      const used = partUsed(part, map);
+      const over = used - panel.width;
+      const selected = sel.type === 'part' && sel.id === part.id;
+      const cls = ['part', part.type, selected ? 'selected' : '', stats.bad.has(part.id) ? 'bad' : ''].filter(Boolean).join(' ');
+      return `<div class="${cls}" draggable="true" data-part="${esc(part.id)}" title="${partName(part)}　床から ${fmt(part.y)}mm（ドラッグで上下に移動）"
+          style="top:${top}px;left:${G.POST * s - 3}px;width:${panel.width * s + 6}px;height:${Math.max(thick(part) * s, 4)}px"></div>
+        <div class="part-tag ${over > 0 ? 'over' : ''} ${selected ? 'selected' : ''}" data-part="${esc(part.id)}" style="top:${top}px">${fmt(part.y)}${over > 0 ? `<b>+${fmt(over)}</b>` : ''}</div>
+        ${layout(part, map).map((L) => itemHTML(L, part, panel, s, stats)).join('')}`;
+    }).join('');
+    const selected = sel.type === 'panel' && sel.id === panel.id;
+    const hole = Math.max(G.PITCH * s, 4);
+    return `<div class="panel ${selected ? 'selected' : ''}" data-panel="${esc(panel.id)}">
+      <div class="panel-head" data-panel-head="${esc(panel.id)}" title="クリックでパネルのサイズを変更">
+        <b>パネル${pi + 1}</b> <span class="pname-text">${esc(panel.name)}</span><small>W${fmt(panel.width)}×H${fmt(panel.height)}</small>
+        <button class="icon-btn" data-action="panel-image" data-panel-id="${esc(panel.id)}" title="このパネルを画像（PNG）で保存">⬇ 画像</button>
+      </div>
+      <div class="panel-body" data-panel-body="${esc(panel.id)}" style="width:${W}px;height:${H}px;--hole:${hole}px;--post:${G.POST * s}px;--top:${G.TOP * s}px;--base:${G.BASE * s}px">
+        <div class="pf-board"></div>
+        <div class="pf-post left"></div><div class="pf-post right"></div>
+        <div class="pf-top"></div>
+        <div class="pf-foot"><i></i><i></i></div>
+        ${parts}
+      </div>
+    </div>`;
+  }
+
+  function renderChart(pg, map, stats) {
+    const panels = pg.panels.map((panel, pi) => panelHTML(panel, pi, map, stats)).join('');
+    el.canvas.innerHTML = `<div class="panels">${panels}<button class="add-panel" data-action="panel-add-end" title="右にパネルを追加">＋<br>パネル</button></div><div class="floor"></div>`;
+  }
+
+  function renderTable(pg, map, stats) {
+    const rows = [];
+    const byProduct = new Map();
+    const byChara = new Map();
+    eachPart(pg, (part, panel, pi, ki) => part.items.forEach((it, ii) => {
+      const p = map.get(it.productId);
+      const q = qty(it, p, part);
+      rows.push({ pi, ki, ii, it, p, q, part });
+      if (!p) return;
+      const a = byProduct.get(p.id) || { p, faces: 0, units: 0, places: 0 };
+      a.faces += it.facings; a.units += q; a.places += 1;
+      byProduct.set(p.id, a);
+      const key = `${p.title}\u0000${p.character}`;
+      const c = byChara.get(key) || { title: p.title, character: p.character, faces: 0, units: 0, amount: 0, sku: new Set() };
+      c.faces += it.facings; c.units += q; c.amount += q * p.price; c.sku.add(p.id);
+      byChara.set(key, c);
+    }));
+    const body = rows.map(({ pi, ki, ii, it, p, q, part }) => `<tr data-select-item="${esc(it.id)}">
+        <td>${pi + 1}</td><td>${ki + 1}</td><td>${partName(part)}</td><td class="num">${fmt(part.y)}</td><td>${ii + 1}</td>
+        <td class="mono">${esc(p?.jan || '')}</td><td>${p ? esc(p.name) : '<em>不明な商品</em>'}</td>
+        <td>${esc(p?.title || '')}</td><td>${esc(p?.character || '')}</td><td>${esc(p?.kind || '')}</td>
+        <td class="num">${it.facings}</td><td class="num">${stackOf(it, part)}</td><td class="num">${fmt(q)}</td>
+        <td class="num">${fmt(p?.price)}</td><td class="num">${fmt(q * (p?.price || 0))}</td>
+      </tr>`).join('');
+    const totalFaces = stats.faces || 1;
+    const charaRows = [...byChara.values()].sort((a, b) => a.title.localeCompare(b.title, 'ja') || b.faces - a.faces).map((c) => `<tr>
+        <td>${esc(c.title || '（作品未設定）')}</td><td>${esc(c.character || '（集合・ランダム等）')}</td>
+        <td class="num">${c.sku.size}</td><td class="num">${c.faces}</td>
+        <td class="share"><span class="bar" style="width:${(c.faces / totalFaces) * 100}%;background:${U.colorFor(c.title || c.character)}"></span>${((c.faces / totalFaces) * 100).toFixed(1)}%</td>
+        <td class="num">${fmt(c.units)}</td><td class="num">${fmt(c.amount)}</td>
+      </tr>`).join('');
+    const prodRows = [...byProduct.values()].sort((a, b) => b.faces - a.faces).map((a) => `<tr>
+        <td class="mono">${esc(a.p.jan)}</td><td>${esc(a.p.name)}</td><td>${esc(a.p.title)}</td><td>${esc(a.p.character)}</td><td>${esc(a.p.kind)}</td>
+        <td class="num">${a.places}</td><td class="num">${a.faces}</td><td class="num">${fmt(a.units)}</td><td class="num">${fmt(a.units * a.p.price)}</td>
+      </tr>`).join('');
+    el.table.innerHTML = `
+      <h3>作品・キャラクター別の構成</h3>
+      ${charaRows ? `<table class="grid">
+        <thead><tr><th>作品</th><th>キャラクター</th><th>SKU</th><th>フェイス</th><th class="share">フェイス構成比</th><th>陳列量</th><th>陳列金額</th></tr></thead>
+        <tbody>${charaRows}</tbody></table>` : '<p class="empty">まだ商品が配置されていません。</p>'}
+      <h3>配置一覧 <small>（段は上から、位置は左から。行クリックで棚割図の該当商品を選択）</small></h3>
+      ${rows.length ? `<table class="grid">
+        <thead><tr><th>パネル</th><th>段</th><th>種類</th><th>高さmm</th><th>位置</th><th>JAN</th><th>商品名</th><th>作品</th><th>キャラ</th><th>種別</th><th>フェイス</th><th>積段</th><th>陳列量</th><th>売価</th><th>陳列金額</th></tr></thead>
+        <tbody class="clickable">${body}</tbody>
+        <tfoot><tr><td colspan="10">合計</td><td class="num">${stats.faces}</td><td></td><td class="num">${fmt(stats.units)}</td><td></td><td class="num">${fmt(stats.amount)}</td></tr></tfoot>
+      </table>` : '<p class="empty">-</p>'}
+      <h3>商品別集計</h3>
+      ${prodRows ? `<table class="grid">
+        <thead><tr><th>JAN</th><th>商品名</th><th>作品</th><th>キャラ</th><th>種別</th><th>配置箇所</th><th>フェイス計</th><th>陳列量計</th><th>陳列金額</th></tr></thead>
+        <tbody>${prodRows}</tbody></table>` : '<p class="empty">-</p>'}`;
+  }
+
+  function stepper(field, value, { min = 1, max = 99, step = 1 } = {}) {
+    return `<div class="stepper">
+      <button data-action="step" data-field="${field}" data-delta="${-step}" tabindex="-1">−</button>
+      <input type="number" data-field="${field}" min="${min}" max="${max}" step="${step}" value="${value}">
+      <button data-action="step" data-field="${field}" data-delta="${step}" tabindex="-1">＋</button>
+    </div>`;
+  }
+
+  function inspectorItem(pg, map) {
+    const { item: it, part, panel, pi, index } = locateItem(pg, ui.selection.id);
+    const p = map.get(it.productId);
+    const hook = isHook(part);
+    const img = p ? Images.url(p.image) : '';
+    const k = panel.parts.indexOf(part);
+    return `<h3>配置商品 <small>パネル${pi + 1} ${partName(part)}（${fmt(part.y)}mm） ${index + 1}番目</small></h3>
+      ${p ? `<div class="pcard">
+        ${img ? `<img class="pcard-img" src="${esc(img)}" alt="">` : `<span class="pcard-img" style="background:${colorOf(p)}"></span>`}
+        <div><div class="pname">${esc(p.name)}</div>
+        <div class="psub">${esc([p.title, p.character].filter(Boolean).join(' ／ ') || '-')}<br>
+        ${esc([p.kind, p.sales].filter(Boolean).join('・'))}　${fmt(p.price)}円<br>
+        W${fmt(p.width)} × H${fmt(p.height)} × D${fmt(p.depth)} mm</div></div>
+      </div>` : '<p class="warn">商品マスタにない商品です。</p>'}
+      <label class="field">フェイス数（横に並べる数）${stepper('item.facings', it.facings)}</label>
+      ${hook ? '' : `<label class="field">積み段数（上に重ねる数）${stepper('item.stack', it.stack)}</label>`}
+      ${p ? `<dl class="kv">
+        <dt>占有</dt><dd>幅 ${fmt(p.width * it.facings)} × 高さ ${fmt(p.height * stackOf(it, part))} mm</dd>
+        ${hook
+          ? `<dt>掛け数</dt><dd>${depthCount(p, part)} 個／フック（${fmt(part.length)} ÷ 厚さ ${fmt(p.depth)}）</dd>`
+          : `<dt>奥行の列数</dt><dd>${depthCount(p, part)} 列（${fmt(part.depth)} ÷ ${fmt(p.depth)}）</dd>`}
+        <dt>陳列量</dt><dd>${fmt(qty(it, p, part))} 個 ／ ${fmt(qty(it, p, part) * p.price)} 円</dd>
+      </dl>` : ''}
+      <div class="btn-row">
+        <button data-action="item-move" data-dx="-1" title="← キー">◀ 左へ</button>
+        <button data-action="item-move" data-dx="1" title="→ キー">右へ ▶</button>
+      </div>
+      <div class="btn-row">
+        <button data-action="item-move" data-dy="-1" title="↑ キー" ${k > 0 ? '' : 'disabled'}>▲ 上の段へ</button>
+        <button data-action="item-move" data-dy="1" title="↓ キー" ${k < panel.parts.length - 1 ? '' : 'disabled'}>▼ 下の段へ</button>
+      </div>
+      <div class="btn-col">
+        ${p ? '<button data-action="item-edit-product">商品マスタを編集</button>' : ''}
+        <button data-action="item-delete" class="danger" title="Delete キー">外す</button>
+      </div>`;
+  }
+
+  function inspectorPart(pg, map) {
+    const { panel, part, pi } = locatePart(pg, ui.selection.id);
+    const used = partUsed(part, map);
+    const pct = panel.width ? used / panel.width : 0;
+    const hook = isHook(part);
+    return `<h3>${partName(part)} <small>パネル${pi + 1}</small></h3>
+      <label class="field">床からの高さ (mm)${stepper('part.y', part.y, { min: yMin(part), max: yMax(panel), step: G.PITCH })}</label>
+      <label class="field">${hook ? 'フックの長さ (mm)' : '棚板の奥行 (mm)'}
+        <input type="number" data-field="${hook ? 'part.length' : 'part.depth'}" min="${hook ? 30 : 50}" step="10" value="${hook ? part.length : part.depth}"></label>
+      <div class="field">使用幅 ${fmt(used)} / ${fmt(panel.width)} mm（${Math.round(pct * 100)}%）
+        <div class="meter ${pct > 1 ? 'over' : ''}"><span style="width:${Math.min(100, pct * 100)}%"></span></div>
+        ${used < panel.width ? `<small>残り ${fmt(panel.width - used)} mm</small>` : used > panel.width ? `<small class="bad">${fmt(used - panel.width)} mm はみ出し</small>` : ''}
+      </div>
+      <div class="btn-col">
+        <button data-action="part-fit" ${part.items.length ? '' : 'disabled'} title="残り幅を各商品のフェイスに振り分けます">空きをフェイスで埋める</button>
+        <button data-action="part-clear" ${part.items.length ? '' : 'disabled'}>商品をすべて外す</button>
+        <button data-action="part-type">${hook ? '棚板' : 'フックバー'}に変更</button>
+        <button data-action="part-delete" class="danger" title="Delete キー">${partName(part)}を外す</button>
+      </div>
+      <p class="hint">ドラッグまたは <kbd>↑</kbd> <kbd>↓</kbd> キーで ${G.PITCH}mm ずつ上下に移動。</p>`;
+  }
+
+  function inspectorPanel(pg) {
+    const { panel, pi } = locatePanel(pg, ui.selection.id);
+    return `<h3>パネル <small>${pi + 1} / ${pg.panels.length}</small></h3>
+      <label class="field">名称<input data-field="panel.name" value="${esc(panel.name)}" placeholder="例：作品名、新作コーナー"></label>
+      <div class="field-grid">
+        <label class="field">幅 (mm)<input type="number" data-field="panel.width" min="300" max="3000" step="10" value="${panel.width}"></label>
+        <label class="field">高さ (mm)<input type="number" data-field="panel.height" min="600" max="3000" step="10" value="${panel.height}"></label>
+      </div>
+      <p class="hint tight">幅は棚板・フックバーを付けられる内寸、高さは床からの全高です。</p>
+      <dl class="kv"><dt>パーツ</dt><dd>棚板 ${panel.parts.filter((x) => !isHook(x)).length} ／ フックバー ${panel.parts.filter(isHook).length}</dd></dl>
+      <div class="btn-col">
+        <button data-action="panel-add" data-pos="0">左にパネルを追加</button>
+        <button data-action="panel-add" data-pos="1">右にパネルを追加</button>
+        <button data-action="panel-duplicate">このパネルを複製（商品ごと）</button>
+        <button data-action="panel-delete" class="danger" ${pg.panels.length > 1 ? '' : 'disabled'}>このパネルを削除</button>
+      </div>`;
+  }
+
+  function inspectorNone(pg, stats) {
+    if (!pg) return '<p class="hint">棚割を作成すると、ここにチェック結果が表示されます。</p>';
+    return `<h3>チェック ${stats.warnings.length ? `<span class="pill bad">${stats.warnings.length}</span>` : '<span class="pill ok">問題なし</span>'}</h3>
+      <ul class="warnings">${stats.warnings.map((w) => `<li data-goto-type="${w.type}" data-goto-id="${esc(w.id)}">${esc(w.msg)}</li>`).join('')}</ul>
+      <h4>使い方</h4>
+      <ul class="tips">
+        <li>上の「棚板」「フックバー」をパネルにドラッグ</li>
+        <li>右の商品を棚板・フックバーにドラッグ</li>
+        <li>クリックで選択。<kbd>Delete</kbd> で外す、<kbd>+</kbd> <kbd>-</kbd> でフェイス増減</li>
+        <li>パネルの見出しをクリックするとサイズ変更</li>
+      </ul>`;
+  }
+
+  function renderInspector(pg, map, stats) {
+    const active = document.activeElement;
+    const focusField = active && el.inspector.contains(active) ? active.dataset.field : null;
+    const focusValue = focusField ? active.value : null;
+    const t = ui.selection?.type;
+    el.inspector.innerHTML = t === 'item' ? inspectorItem(pg, map)
+      : t === 'part' ? inspectorPart(pg, map)
+        : t === 'panel' ? inspectorPanel(pg)
+          : inspectorNone(pg, stats);
+    if (focusField) {
+      const f = el.inspector.querySelector(`input[data-field="${focusField}"], textarea[data-field="${focusField}"]`);
+      if (f) { f.value = focusValue; f.focus(); }
+    }
+  }
+
+  function renderStatus(pg, st) {
+    let save;
+    if (Store.backend?.name === 'cloud') {
+      save = cloudStatus.error
+        ? '<span class="bad" title="ネットワークや権限を確認し、ページを再読み込みしてください">⚠ クラウドへの保存に失敗しました</span>'
+        : cloudStatus.pending || uploading ? '<span class="muted">保存中…</span>' : '<span class="muted">☁ 共有データに保存済み</span>';
+      save += `<span class="muted">${esc(Store.user())}</span>`;
+    } else {
+      save = '<span class="muted">このブラウザに自動保存（ローカルモード）</span>';
+    }
+    el.status.innerHTML = [
+      pg ? `<span>パネル ${pg.panels.length}</span>` : '',
+      pg ? `<span>SKU ${st.sku}</span>` : '',
+      pg ? `<span>${st.faces} フェイス</span>` : '',
+      pg ? `<span>使用率 ${Math.round(st.usage * 100)}%</span>` : '',
+      pg ? `<span>陳列金額 ${fmt(st.amount)} 円</span>` : '',
+      pg ? (st.warnings.length
+        ? `<span class="bad clickable" data-action="show-warnings">⚠ 警告 ${st.warnings.length} 件</span>`
+        : '<span class="ok">✓ 問題なし</span>') : '',
+      '<span class="spacer"></span>',
+      save,
+    ].join('');
   }
 
   function options(values, selected, allLabel) {
@@ -193,7 +510,7 @@
   const uniq = (arr) => [...new Set(arr.filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ja'));
 
   function thumb(p) {
-    const src = ui.showImages ? Images.url(p.image) : '';
+    const src = Images.url(p.image);
     return src
       ? `<img class="thumb" src="${esc(src)}" alt="" loading="lazy" draggable="false">`
       : `<span class="thumb" style="background:${colorOf(p)}"></span>`;
@@ -201,9 +518,7 @@
 
   function renderProducts(pg) {
     const placed = new Map();
-    pg?.bays.forEach((b) => b.shelves.forEach((s) => s.items.forEach((it) => {
-      placed.set(it.productId, (placed.get(it.productId) || 0) + it.facings);
-    })));
+    if (pg) eachItem(pg, (it) => placed.set(it.productId, (placed.get(it.productId) || 0) + it.facings));
     const all = Store.products;
     const titles = uniq(all.map((p) => p.title));
     const kinds = uniq(all.map((p) => p.kind));
@@ -250,308 +565,6 @@
     }).join('');
   }
 
-  function renderEmpty() {
-    el.canvas.innerHTML = `<div class="empty-state">
-      <h3>棚割がまだありません</h3>
-      <p>「新規作成」で什器のひな形を選んで作成するか、サンプルデータで操作を試してください。</p>
-      <div class="btn-row-inline">
-        <button data-action="pg-new" class="primary">新規作成</button>
-        <button data-action="load-sample">サンプルデータを追加</button>
-      </div>
-    </div>`;
-  }
-
-  function faceStyle(p, it, shelf, s) {
-    const pw = (p ? p.width : 60) * s;
-    const ph = (p ? p.height : 100) * s;
-    const fullH = (p ? p.height : 100) * stackOf(it, shelf);
-    const w = pw * it.facings;
-    const h = Math.min(fullH, shelf.height) * s;
-    let style = `width:${w}px;height:${h}px;`;
-    if (!p) return style;
-    const color = colorOf(p);
-    const src = ui.showImages ? Images.url(p.image) : '';
-    if (src) {
-      style += `background-color:#fff;background-image:url("${U.cssUrl(src)}");background-size:${pw}px ${ph}px;background-repeat:repeat;background-position:left bottom;border-color:${color};`;
-    } else {
-      style += `color:${U.textColor(color)};background-color:${color};`
-        + 'background-image:linear-gradient(to right, rgba(0,0,0,.28) 1px, transparent 1px),'
-        + 'linear-gradient(to bottom, rgba(0,0,0,.18) 1px, transparent 1px);'
-        + `background-size:${pw}px 100%, 100% ${ph}px;background-position:left top, left bottom;`;
-    }
-    return style;
-  }
-
-  function renderChart(pg, map) {
-    const s = ui.scale;
-    const sel = ui.selection || {};
-    const bays = pg.bays.map((bay, bi) => {
-      const total = bayTotalHeight(bay);
-      const shelves = bay.shelves.map((sh, si) => {
-        const used = shelfUsed(sh, map);
-        const over = used - bay.width;
-        const hook = isHook(sh);
-        const items = sh.items.map((it) => {
-          const p = map.get(it.productId);
-          const tooTall = p && p.height * stackOf(it, sh) > sh.height;
-          const withImage = p && ui.showImages && Images.url(p.image);
-          const cls = [
-            'item',
-            sel.type === 'item' && sel.id === it.id ? 'selected' : '',
-            tooTall ? 'too-tall' : '',
-            !p ? 'missing' : '',
-            withImage ? 'has-image' : '',
-            ui.highlight && p && ui.highlight === p.id ? 'highlight' : '',
-            ui.highlight && (!p || ui.highlight !== p.id) ? 'dim' : '',
-          ].filter(Boolean).join(' ');
-          const title = p
-            ? `${p.name}\n${[p.title, p.character, p.kind, p.sales].filter(Boolean).join(' ／ ')}\nJAN: ${p.jan || '-'}　${fmt(p.price)}円\n`
-              + (hook
-                ? `${it.facings}フェイス × 掛け数${depthCount(p, bay, sh)} = ${qty(it, p, bay, sh)}個`
-                : `${it.facings}フェイス × ${it.stack}段積み × 奥${depthCount(p, bay, sh)}列 = ${qty(it, p, bay, sh)}個`)
-            : '商品マスタにない商品';
-          const label = p && !withImage ? `<span class="item-label">${esc(shortLabel(p))}</span>` : '';
-          const badge = it.facings > 1 || stackOf(it, sh) > 1
-            ? `<span class="item-f">${it.facings}F${stackOf(it, sh) > 1 ? `×${it.stack}` : ''}</span>` : '';
-          const pins = hook ? `<div class="pins" style="--pw:${(p ? p.width : 60) * s}px"></div>` : '';
-          return `<div class="${cls}" draggable="true" data-item="${esc(it.id)}" title="${esc(title)}">${pins}<div class="face" style="${esc(faceStyle(p, it, sh, s))}">${label}${badge}</div></div>`;
-        }).join('');
-        const selected = sel.type === 'shelf' && sel.id === sh.id;
-        return `<div class="shelf ${hook ? 'hook' : ''} ${over > 0 ? 'over' : ''} ${selected ? 'selected' : ''}" data-shelf="${esc(sh.id)}" style="height:${sh.height * s}px">
-          <div class="shelf-items">${items}</div>
-          <div class="shelf-meta">${si + 1}${hook ? 'フック' : '段'} ${fmt(used)}/${fmt(bay.width)}${over > 0 ? ` <b>+${fmt(over)}</b>` : ''}</div>
-        </div>`;
-      }).join('');
-      const selected = sel.type === 'bay' && sel.id === bay.id;
-      return `<div class="bay ${selected ? 'selected' : ''}" data-bay="${esc(bay.id)}" style="width:${bay.width * s}px">
-        <div class="bay-head" data-bay-head="${esc(bay.id)}" title="クリックで什器の設定">
-          <b>${bi + 1}本目</b> ${esc(bay.name)}<small>W${fmt(bay.width)}</small>
-        </div>
-        <div class="bay-frame ${total > bay.height ? 'over' : ''}">
-          ${shelves}
-          <div class="bay-base" style="height:${Math.max(bay.base * s, 4)}px"></div>
-        </div>
-      </div>`;
-    }).join('');
-    el.canvas.innerHTML = `<div class="bays">${bays}<button class="add-bay" data-action="bay-add-end" title="右端に什器を追加">＋<br>本を<br>追加</button></div>`;
-  }
-
-  function renderTable(pg, map, stats) {
-    const rows = [];
-    const byProduct = new Map();
-    const byChara = new Map();
-    pg.bays.forEach((bay, bi) => bay.shelves.forEach((sh, si) => sh.items.forEach((it, ii) => {
-      const p = map.get(it.productId);
-      const q = qty(it, p, bay, sh);
-      rows.push({ bi, si, ii, it, p, q, sh });
-      if (!p) return;
-      const a = byProduct.get(p.id) || { p, faces: 0, units: 0, places: 0 };
-      a.faces += it.facings; a.units += q; a.places += 1;
-      byProduct.set(p.id, a);
-      const key = `${p.title}\u0000${p.character}`;
-      const c = byChara.get(key) || { title: p.title, character: p.character, faces: 0, units: 0, amount: 0, sku: new Set() };
-      c.faces += it.facings; c.units += q; c.amount += q * p.price; c.sku.add(p.id);
-      byChara.set(key, c);
-    })));
-    const body = rows.map(({ bi, si, ii, it, p, q, sh }) => `<tr data-select-item="${esc(it.id)}">
-        <td>${bi + 1}</td><td>${si + 1}</td><td>${shelfLabel(sh)}</td><td>${ii + 1}</td>
-        <td class="mono">${esc(p?.jan || '')}</td><td>${p ? esc(p.name) : '<em>不明な商品</em>'}</td>
-        <td>${esc(p?.title || '')}</td><td>${esc(p?.character || '')}</td><td>${esc(p?.kind || '')}</td>
-        <td class="num">${it.facings}</td><td class="num">${stackOf(it, sh)}</td><td class="num">${fmt(q)}</td>
-        <td class="num">${fmt((p?.width || 0) * it.facings)}</td><td class="num">${fmt(p?.price)}</td><td class="num">${fmt(q * (p?.price || 0))}</td>
-      </tr>`).join('');
-    const totalFaces = stats.faces || 1;
-    const charaRows = [...byChara.values()].sort((a, b) => a.title.localeCompare(b.title, 'ja') || b.faces - a.faces).map((c) => `<tr>
-        <td>${esc(c.title || '（作品未設定）')}</td><td>${esc(c.character || '（集合・ランダム等）')}</td>
-        <td class="num">${c.sku.size}</td><td class="num">${c.faces}</td>
-        <td class="share"><span class="bar" style="width:${(c.faces / totalFaces) * 100}%;background:${U.colorFor(c.title || c.character)}"></span>${((c.faces / totalFaces) * 100).toFixed(1)}%</td>
-        <td class="num">${fmt(c.units)}</td><td class="num">${fmt(c.amount)}</td>
-      </tr>`).join('');
-    const prodRows = [...byProduct.values()].sort((a, b) => b.faces - a.faces).map((a) => `<tr>
-        <td class="mono">${esc(a.p.jan)}</td><td>${esc(a.p.name)}</td><td>${esc(a.p.title)}</td><td>${esc(a.p.character)}</td><td>${esc(a.p.kind)}</td>
-        <td class="num">${a.places}</td><td class="num">${a.faces}</td><td class="num">${fmt(a.units)}</td><td class="num">${fmt(a.units * a.p.price)}</td>
-      </tr>`).join('');
-    el.table.innerHTML = `
-      <h3>作品・キャラクター別の構成</h3>
-      ${charaRows ? `<table class="grid">
-        <thead><tr><th>作品</th><th>キャラクター</th><th>SKU</th><th>フェイス</th><th class="share">フェイス構成比</th><th>陳列量</th><th>陳列金額</th></tr></thead>
-        <tbody>${charaRows}</tbody></table>` : '<p class="empty">まだ商品が配置されていません。</p>'}
-      <h3>配置一覧 <small>（本・段は左上から。行クリックで棚割図の該当商品を選択）</small></h3>
-      ${rows.length ? `<table class="grid">
-        <thead><tr><th>本</th><th>段</th><th>種類</th><th>位置</th><th>JAN</th><th>商品名</th><th>作品</th><th>キャラ</th><th>種別</th><th>フェイス</th><th>積段</th><th>陳列量</th><th>占有幅mm</th><th>売価</th><th>陳列金額</th></tr></thead>
-        <tbody class="clickable">${body}</tbody>
-        <tfoot><tr><td colspan="9">合計</td><td class="num">${stats.faces}</td><td></td><td class="num">${fmt(stats.units)}</td><td></td><td></td><td class="num">${fmt(stats.amount)}</td></tr></tfoot>
-      </table>` : '<p class="empty">-</p>'}
-      <h3>商品別集計</h3>
-      ${prodRows ? `<table class="grid">
-        <thead><tr><th>JAN</th><th>商品名</th><th>作品</th><th>キャラ</th><th>種別</th><th>配置箇所</th><th>フェイス計</th><th>陳列量計</th><th>陳列金額</th></tr></thead>
-        <tbody>${prodRows}</tbody></table>` : '<p class="empty">-</p>'}`;
-  }
-
-  function stepper(field, value, min = 1, max = 99) {
-    return `<div class="stepper">
-      <button data-action="step" data-field="${field}" data-delta="-1" tabindex="-1">−</button>
-      <input type="number" data-field="${field}" min="${min}" max="${max}" step="1" value="${value}">
-      <button data-action="step" data-field="${field}" data-delta="1" tabindex="-1">＋</button>
-    </div>`;
-  }
-
-  function inspectorItem(pg, map) {
-    const { item: it, bay, shelf, bi, si, index } = locateItem(pg, ui.selection.id);
-    const p = map.get(it.productId);
-    const hook = isHook(shelf);
-    const img = p ? Images.url(p.image) : '';
-    return `<h3>配置商品 <small>${bi + 1}本目 ${si + 1}段（${shelfLabel(shelf)}） ${index + 1}番目</small></h3>
-      ${p ? `<div class="pcard">
-        ${img ? `<img class="pcard-img" src="${esc(img)}" alt="">` : `<span class="pcard-img" style="background:${colorOf(p)}"></span>`}
-        <div><div class="pname">${esc(p.name)}</div>
-        <div class="psub">${esc([p.title, p.character].filter(Boolean).join(' ／ ') || '-')}<br>
-        ${esc([p.kind, p.sales].filter(Boolean).join('・'))}　${fmt(p.price)}円<br>
-        JAN ${esc(p.jan || '-')}${p.sku ? `<br>品番 ${esc(p.sku)}` : ''}<br>
-        W${fmt(p.width)} × H${fmt(p.height)} × D${fmt(p.depth)} mm</div></div>
-      </div>` : '<p class="warn">商品マスタにない商品です。</p>'}
-      <label class="field">フェイス数（横に並べる数）${stepper('item.facings', it.facings)}</label>
-      ${hook ? '' : `<label class="field">積み段数（上に重ねる数）${stepper('item.stack', it.stack)}</label>`}
-      ${p ? `<dl class="kv">
-        <dt>占有幅</dt><dd>${fmt(p.width * it.facings)} mm</dd>
-        ${hook
-          ? `<dt>掛け数</dt><dd>${depthCount(p, bay, shelf)} 個／フック（${fmt(shelf.hookLength)}mm ÷ 厚さ ${fmt(p.depth)}mm）</dd>`
-          : `<dt>奥行の列数</dt><dd>${depthCount(p, bay, shelf)} 列（棚奥行 ${fmt(bay.depth)}mm）</dd>`}
-        <dt>陳列量</dt><dd>${fmt(qty(it, p, bay, shelf))} 個</dd>
-        <dt>陳列金額</dt><dd>${fmt(qty(it, p, bay, shelf) * p.price)} 円</dd>
-        <dt>高さ</dt><dd class="${p.height * stackOf(it, shelf) > shelf.height ? 'bad' : ''}">${fmt(p.height * stackOf(it, shelf))} / ${fmt(shelf.height)} mm</dd>
-      </dl>` : ''}
-      <div class="btn-row">
-        <button data-action="item-move" data-dx="-1" title="← キー">◀ 左へ</button>
-        <button data-action="item-move" data-dx="1" title="→ キー">右へ ▶</button>
-      </div>
-      <div class="btn-row">
-        <button data-action="item-move" data-dy="-1" title="↑ キー">▲ 上の段へ</button>
-        <button data-action="item-move" data-dy="1" title="↓ キー">▼ 下の段へ</button>
-      </div>
-      <div class="btn-col">
-        ${p ? '<button data-action="item-edit-product">商品マスタを編集</button>' : ''}
-        <button data-action="item-delete" class="danger" title="Delete キー">棚から外す</button>
-      </div>`;
-  }
-
-  function inspectorShelf(pg, map) {
-    const { bay, shelf, bi, si } = locateShelf(pg, ui.selection.id);
-    const used = shelfUsed(shelf, map);
-    const pct = bay.width ? used / bay.width : 0;
-    const hook = isHook(shelf);
-    return `<h3>段 <small>${bi + 1}本目 ${si + 1}段目（上から）</small></h3>
-      <div class="field">段の種類
-        <div class="segmented full">
-          <button data-action="shelf-type" data-type="hook" class="${hook ? 'active' : ''}">フック（有孔ボード）</button>
-          <button data-action="shelf-type" data-type="shelf" class="${hook ? '' : 'active'}">棚板</button>
-        </div>
-      </div>
-      <div class="field-grid">
-        <label class="field">有効高さ (mm)<input type="number" data-field="shelf.height" min="20" step="5" value="${shelf.height}"></label>
-        ${hook ? `<label class="field">フック長さ (mm)<input type="number" data-field="shelf.hookLength" min="10" step="10" value="${shelf.hookLength}"></label>` : ''}
-      </div>
-      <div class="field">使用幅 ${fmt(used)} / ${fmt(bay.width)} mm（${Math.round(pct * 100)}%）
-        <div class="meter ${pct > 1 ? 'over' : ''}"><span style="width:${Math.min(100, pct * 100)}%"></span></div>
-        ${used < bay.width ? `<small>残り ${fmt(bay.width - used)} mm</small>` : used > bay.width ? `<small class="bad">${fmt(used - bay.width)} mm はみ出し</small>` : ''}
-      </div>
-      <dl class="kv"><dt>SKU</dt><dd>${new Set(shelf.items.map((i) => i.productId)).size}</dd>
-        <dt>フェイス計</dt><dd>${shelf.items.reduce((a, i) => a + i.facings, 0)}</dd></dl>
-      <div class="btn-col">
-        <button data-action="shelf-fit" title="残り幅を各商品のフェイスに振り分けます">空きをフェイスで埋める</button>
-        <button data-action="shelf-add" data-pos="0">この上に段を追加</button>
-        <button data-action="shelf-add" data-pos="1">この下に段を追加</button>
-        <button data-action="shelf-clear" ${shelf.items.length ? '' : 'disabled'}>商品をすべて外す</button>
-        <button data-action="shelf-delete" class="danger" ${bay.shelves.length > 1 ? '' : 'disabled'}>この段を削除</button>
-      </div>
-      <p class="hint">段の空き部分に商品をドロップして追加できます。</p>`;
-  }
-
-  function inspectorBay(pg) {
-    const { bay, bi } = locateBay(pg, ui.selection.id);
-    const total = bayTotalHeight(bay);
-    return `<h3>什器 <small>${bi + 1}本目</small></h3>
-      <label class="field">名称・メモ<input data-field="bay.name" value="${esc(bay.name)}" placeholder="例：作品名、エンド、レジ前"></label>
-      <div class="field-grid">
-        <label class="field">幅 (mm)<input type="number" data-field="bay.width" min="100" step="10" value="${bay.width}"></label>
-        <label class="field">高さ (mm)<input type="number" data-field="bay.height" min="300" step="10" value="${bay.height}"></label>
-        <label class="field">棚奥行 (mm)<input type="number" data-field="bay.depth" min="50" step="10" value="${bay.depth}"></label>
-        <label class="field">ベース高 (mm)<input type="number" data-field="bay.base" min="0" step="10" value="${bay.base}"></label>
-      </div>
-      <dl class="kv"><dt>段数</dt><dd>フック ${bay.shelves.filter(isHook).length} ／ 棚 ${bay.shelves.filter((x) => !isHook(x)).length}</dd>
-        <dt>段の合計高さ</dt><dd class="${total > bay.height ? 'bad' : ''}">${fmt(total)} / ${fmt(bay.height)} mm</dd></dl>
-      <div class="btn-col">
-        <button data-action="bay-equalize">段の高さを均等にする</button>
-        <button data-action="bay-shelf-add" data-type="hook">フック段を追加（最上段）</button>
-        <button data-action="bay-shelf-add" data-type="shelf">棚段を追加（最下段）</button>
-        <button data-action="bay-add" data-pos="0">左に什器を追加</button>
-        <button data-action="bay-add" data-pos="1">右に什器を追加</button>
-        <button data-action="bay-duplicate">この什器を複製（商品ごと）</button>
-        <button data-action="bay-delete" class="danger" ${pg.bays.length > 1 ? '' : 'disabled'}>この什器を削除</button>
-      </div>`;
-  }
-
-  function inspectorPlan(pg, stats) {
-    if (!pg) return '<h3>棚割情報</h3><p class="hint">棚割を作成すると、ここに情報が表示されます。</p>';
-    return `<h3>棚割情報</h3>
-      <label class="field">棚割名<input data-field="pg.name" value="${esc(pg.name)}"></label>
-      <label class="field">店舗・売場<input data-field="pg.store" value="${esc(pg.store)}"></label>
-      <label class="field">メモ<textarea data-field="pg.note" rows="3" placeholder="実施期間、展開する新商品、変更理由など">${esc(pg.note)}</textarea></label>
-      <dl class="kv"><dt>最終更新</dt><dd>${U.dateTime(pg.updatedAt)}</dd>
-        ${pg.updatedBy ? `<dt>更新者</dt><dd>${esc(pg.updatedBy)}</dd>` : ''}
-        <dt>陳列量</dt><dd>${fmt(stats.units)} 個</dd><dt>陳列金額</dt><dd>${fmt(stats.amount)} 円</dd></dl>
-      <h4>チェック結果 ${stats.warnings.length ? `<span class="pill bad">${stats.warnings.length}</span>` : '<span class="pill ok">問題なし</span>'}</h4>
-      <ul class="warnings">${stats.warnings.map((w) => `<li data-goto-type="${w.type}" data-goto-id="${esc(w.id)}">${esc(w.msg)}</li>`).join('')}</ul>
-      <h4>操作のヒント</h4>
-      <ul class="tips">
-        <li>左の商品を段にドラッグして配置。配置した商品はドラッグで並べ替え・段移動</li>
-        <li>商品を選択して <kbd>+</kbd> <kbd>-</kbd> でフェイス増減、矢印キーで移動、<kbd>Delete</kbd> で外す</li>
-        <li>段をクリックするとフック／棚の切り替えや高さ、本の見出しで什器の寸法を変更</li>
-        <li>フックの陳列量は「フェイス × フック長さ ÷ 商品の厚さ」で計算</li>
-        <li><kbd>Ctrl</kbd>+<kbd>Z</kbd> 元に戻す ／ <kbd>Ctrl</kbd>+<kbd>Y</kbd> やり直し</li>
-      </ul>`;
-  }
-
-  function renderInspector(pg, map, stats) {
-    const active = document.activeElement;
-    const focusField = active && el.inspector.contains(active) ? active.dataset.field : null;
-    const focusValue = focusField ? active.value : null;
-    const t = ui.selection?.type;
-    el.inspector.innerHTML = t === 'item' ? inspectorItem(pg, map)
-      : t === 'shelf' ? inspectorShelf(pg, map)
-        : t === 'bay' ? inspectorBay(pg)
-          : inspectorPlan(pg, stats);
-    if (focusField) {
-      const f = el.inspector.querySelector(`input[data-field="${focusField}"], textarea[data-field="${focusField}"]`);
-      if (f) { f.value = focusValue; f.focus(); }
-    }
-  }
-
-  function renderStatus(pg, st) {
-    let save;
-    if (Store.backend?.name === 'cloud') {
-      save = cloudStatus.error
-        ? '<span class="bad" title="ネットワークや権限を確認し、ページを再読み込みしてください">⚠ クラウドへの保存に失敗しました</span>'
-        : cloudStatus.pending || uploading ? '<span class="muted">保存中…</span>' : '<span class="muted">☁ 共有データに保存済み</span>';
-      save += `<span class="muted">${esc(Store.user())}</span>`;
-    } else {
-      save = '<span class="muted">このブラウザに自動保存（ローカルモード）</span>';
-    }
-    el.status.innerHTML = [
-      pg ? `<span>${pg.bays.length} 本</span>` : '',
-      pg ? `<span>${st.shelves} 段</span>` : '',
-      pg ? `<span>SKU ${st.sku}</span>` : '',
-      pg ? `<span>${st.faces} フェイス</span>` : '',
-      pg ? `<span>使用率 ${Math.round(st.usage * 100)}%</span>` : '',
-      pg ? `<span>陳列金額 ${fmt(st.amount)} 円</span>` : '',
-      pg ? (st.warnings.length
-        ? `<span class="bad clickable" data-action="show-warnings">⚠ 警告 ${st.warnings.length} 件</span>`
-        : '<span class="ok">✓ 問題なし</span>') : '',
-      '<span class="spacer"></span>',
-      save,
-    ].join('');
-  }
-
   // ---------- 変更操作 ----------
   const select = (selection) => { ui.selection = selection; scheduleRender(); };
 
@@ -559,16 +572,16 @@
     Store.commit(() => {
       const loc = locateItem(plan(), itemId);
       if (!loc) return;
-      const { bay, shelf, si, index } = loc;
+      const { panel, part, index } = loc;
       if (dx) {
         const to = index + dx;
-        if (to < 0 || to >= shelf.items.length) return;
-        const [it] = shelf.items.splice(index, 1);
-        shelf.items.splice(to, 0, it);
+        if (to < 0 || to >= part.items.length) return;
+        const [it] = part.items.splice(index, 1);
+        part.items.splice(to, 0, it);
       } else if (dy) {
-        const target = bay.shelves[si + dy];
+        const target = panel.parts[panel.parts.indexOf(part) + dy];
         if (!target) return;
-        const [it] = shelf.items.splice(index, 1);
+        const [it] = part.items.splice(index, 1);
         target.items.splice(Math.min(index, target.items.length), 0, it);
       }
     });
@@ -577,39 +590,98 @@
   function deleteItem(itemId) {
     Store.commit(() => {
       const loc = locateItem(plan(), itemId);
-      if (loc) loc.shelf.items.splice(loc.index, 1);
+      if (loc) loc.part.items.splice(loc.index, 1);
     });
     if (ui.selection?.id === itemId) ui.selection = null;
     scheduleRender();
   }
 
+  function addPart(panelId, type, y) {
+    let id;
+    Store.commit(() => {
+      const loc = locatePanel(plan(), panelId);
+      if (!loc) return;
+      const part = Store.makePart(type, 0);
+      part.y = clampY(loc.panel, part, y);
+      loc.panel.parts.push(part);
+      Store.sortParts(loc.panel);
+      id = part.id;
+    });
+    if (id) select({ type: 'part', id });
+  }
+
+  /** パーツを付ける高さの候補：棚板・フックバーと商品（名前の分も含む）が占めていない、いちばん広い空きの中央 */
+  function freeY(panel, type) {
+    const t = type === 'hook' ? G.BAR_T : G.SHELF_T;
+    const map = productMap();
+    const NAME = 60; // 商品名の表示分
+    const used = panel.parts.map((part) => {
+      const lay = layout(part, map);
+      const lo = Math.min(part.y - thick(part), ...lay.map((L) => L.bottom - (isHook(part) ? NAME : 0)));
+      const hi = Math.max(part.y, ...lay.map((L) => L.top));
+      return [isHook(part) ? lo : Math.min(lo, part.y - thick(part) - (lay.length ? NAME : 0)), hi];
+    }).sort((a, b) => a[0] - b[0]);
+    let best = { gap: -Infinity, y: yMax(panel) };
+    let from = G.BASE;
+    for (const [lo, hi] of [...used, [yMax(panel), yMax(panel)]]) {
+      if (lo - from > best.gap) best = { gap: lo - from, y: (from + lo + t) / 2 };
+      from = Math.max(from, hi);
+    }
+    return best.y;
+  }
+
+  function movePart(partId, y) {
+    Store.commit(() => {
+      const loc = locatePart(plan(), partId);
+      if (!loc) return;
+      loc.part.y = clampY(loc.panel, loc.part, y);
+      Store.sortParts(loc.panel);
+    });
+  }
+
+  function deletePart(partId, ask = true) {
+    const loc = locatePart(plan(), partId);
+    if (!loc) return;
+    if (ask && loc.part.items.length && !confirm(`この${partName(loc.part)}には商品が ${loc.part.items.length} 件あります。商品ごと外しますか？`)) return;
+    Store.commit(() => {
+      const l = locatePart(plan(), partId);
+      if (l) l.panel.parts.splice(l.panel.parts.indexOf(l.part), 1);
+    });
+    if (ui.selection?.id === partId) ui.selection = null;
+    scheduleRender();
+  }
+
   const LIMITS = {
-    'bay.width': [100, 10000], 'bay.height': [300, 5000], 'bay.depth': [50, 3000], 'bay.base': [0, 1000],
-    'shelf.height': [20, 5000], 'shelf.hookLength': [10, 1000], 'item.facings': [1, 99], 'item.stack': [1, 99],
+    'panel.width': [300, 3000], 'panel.height': [600, 3000], 'part.depth': [50, 1000], 'part.length': [30, 500],
+    'item.facings': [1, 99], 'item.stack': [1, 99],
   };
 
   function setField(field, raw) {
     const sel = ui.selection;
+    const pg = plan();
+    if (!pg) return;
+    const [scope, key] = field.split('.');
+    const numeric = (cur) => {
+      const [lo, hi] = LIMITS[field];
+      return U.clamp(Math.round(U.num(raw, cur)), lo, hi);
+    };
+    if (scope === 'part' && key === 'y') {
+      if (sel?.type === 'part') movePart(sel.id, U.num(raw, locatePart(pg, sel.id)?.part.y));
+      return;
+    }
     Store.commit(() => {
-      const pg = plan();
-      if (!pg) return;
-      const [scope, key] = field.split('.');
-      const numeric = (cur) => {
-        const [lo, hi] = LIMITS[field];
-        return U.clamp(Math.round(U.num(raw, cur)), lo, hi);
-      };
+      const g = plan();
       if (scope === 'pg') {
-        pg[key] = key === 'name' ? (String(raw).trim() || pg.name) : String(raw);
+        g[key] = key === 'name' ? (String(raw).trim() || g.name) : String(raw);
       } else if (scope === 'item' && sel?.type === 'item') {
-        const loc = locateItem(pg, sel.id);
+        const loc = locateItem(g, sel.id);
         if (loc) loc.item[key] = numeric(loc.item[key]);
-      } else if (scope === 'shelf' && sel?.type === 'shelf') {
-        const loc = locateShelf(pg, sel.id);
-        if (loc) loc.shelf[key] = numeric(loc.shelf[key]);
-      } else if (scope === 'bay' && sel?.type === 'bay') {
-        const loc = locateBay(pg, sel.id);
-        if (!loc) return;
-        loc.bay[key] = key === 'name' ? String(raw) : numeric(loc.bay[key]);
+      } else if (scope === 'part' && sel?.type === 'part') {
+        const loc = locatePart(g, sel.id);
+        if (loc) loc.part[key] = numeric(loc.part[key]);
+      } else if (scope === 'panel' && sel?.type === 'panel') {
+        const loc = locatePanel(g, sel.id);
+        if (loc) loc.panel[key] = key === 'name' ? String(raw) : numeric(loc.panel[key]);
       }
     });
     scheduleRender();
@@ -617,21 +689,22 @@
 
   function step(field, delta) {
     const sel = ui.selection;
-    if (sel?.type !== 'item') return;
-    const loc = locateItem(plan(), sel.id);
-    if (!loc) return;
-    setField(field, loc.item[field.split('.')[1]] + delta);
+    const pg = plan();
+    const [scope, key] = field.split('.');
+    const obj = scope === 'item' && sel?.type === 'item' ? locateItem(pg, sel.id)?.item
+      : scope === 'part' && sel?.type === 'part' ? locatePart(pg, sel.id)?.part : null;
+    if (obj) setField(field, obj[key] + delta);
   }
 
-  /** 段の空き幅を、各商品のフェイス追加で埋める（左から順に 1 フェイスずつ） */
-  function fillShelf(shelfId) {
+  /** 空き幅を、各商品のフェイス追加で埋める（左から順に 1 フェイスずつ） */
+  function fillPart(partId) {
     Store.commit(() => {
-      const loc = locateShelf(plan(), shelfId);
+      const loc = locatePart(plan(), partId);
       if (!loc) return;
       const map = productMap();
-      const { bay, shelf } = loc;
-      const items = shelf.items.filter((it) => map.get(it.productId));
-      let free = bay.width - shelfUsed(shelf, map);
+      const { panel, part } = loc;
+      const items = part.items.filter((it) => map.get(it.productId));
+      let free = panel.width - partUsed(part, map);
       let added = items.length > 0;
       while (added) {
         added = false;
@@ -643,29 +716,29 @@
     });
   }
 
-  function cloneBay(bay) {
+  function clonePanel(panel, withItems = true) {
     return {
-      ...structuredClone(bay),
+      ...structuredClone(panel),
       id: U.uid(),
-      shelves: bay.shelves.map((s) => ({ ...structuredClone(s), id: U.uid(), items: s.items.map((i) => ({ ...i, id: U.uid() })) })),
+      parts: panel.parts.map((p) => ({
+        ...structuredClone(p), id: U.uid(), items: withItems ? p.items.map((i) => ({ ...i, id: U.uid() })) : [],
+      })),
     };
   }
+  const clonePlanogramParts = (pg) => ({ panels: pg.panels.map((p) => clonePanel(p)) });
 
-  function addBay(index, template) {
+  function addPanel(index, template) {
     let newId = null;
     Store.commit(() => {
       const pg = plan();
-      const t = template || pg.bays[pg.bays.length - 1];
-      let bay;
-      if (t) {
-        bay = cloneBay(t);
-        bay.name = '';
-        bay.shelves.forEach((s) => { s.items = []; });
-      } else bay = Store.makeBay();
-      pg.bays.splice(index, 0, bay);
-      newId = bay.id;
+      const t = template || pg.panels[pg.panels.length - 1];
+      const panel = t ? clonePanel(t, false) : Store.makePanel();
+      panel.name = '';
+      pg.panels.splice(index, 0, panel);
+      newId = panel.id;
     });
-    select({ type: 'bay', id: newId });
+    select({ type: 'panel', id: newId });
+    requestAnimationFrame(() => $(`[data-panel="${newId}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' }));
   }
 
   // ---------- 商品ダイアログ ----------
@@ -680,7 +753,6 @@
     if (src) img.src = src; else img.removeAttribute('src');
     $('#image-placeholder').hidden = !!src;
     $('#image-clear').hidden = !ref;
-    $('#image-fit-height').hidden = !src;
   }
 
   function openProductDialog(productId = null, copyFrom = null) {
@@ -717,9 +789,8 @@
     placeholder.hidden = false;
     $('#image-preview').hidden = true;
     try {
-      const { ref, aspect } = await Images.put(file);
-      const f = el.productForm.elements;
-      if (U.num(f.width.value) > 0 && !(U.num(f.height.value) > 0)) f.height.value = Math.round(U.num(f.width.value) * aspect);
+      // 画像の縦横比で寸法は変えない（入力された寸法を優先）
+      const { ref } = await Images.put(file);
       placeholder.innerHTML = '画像をドロップ<br>またはクリックして選択';
       setDialogImage(ref);
       $('#product-error').textContent = '';
@@ -759,18 +830,16 @@
     const p = Store.products.find((x) => x.id === productId);
     if (!p) return;
     let uses = 0;
-    Store.planograms.forEach((pg) => pg.bays.forEach((b) => b.shelves.forEach((s) => {
-      uses += s.items.filter((i) => i.productId === productId).length;
-    })));
+    Store.planograms.forEach((pg) => eachItem(pg, (i) => { if (i.productId === productId) uses++; }));
     const msg = uses
       ? `「${p.name}」を削除します。\nすべての棚割から ${uses} 箇所の配置も外れます。よろしいですか？`
       : `「${p.name}」を削除します。よろしいですか？`;
     if (!confirm(msg)) return;
     Store.commit((st) => {
       st.products.splice(st.products.findIndex((x) => x.id === productId), 1);
-      st.planograms.forEach((pg) => pg.bays.forEach((b) => b.shelves.forEach((s) => {
-        if (s.items.some((i) => i.productId === productId)) s.items = s.items.filter((i) => i.productId !== productId);
-      })));
+      st.planograms.forEach((pg) => eachPart(pg, (part) => {
+        if (part.items.some((i) => i.productId === productId)) part.items = part.items.filter((i) => i.productId !== productId);
+      }));
     });
     toast('商品を削除しました（「元に戻す」で戻せます）');
   }
@@ -900,16 +969,16 @@
     const pg = plan();
     if (!pg) return;
     const used = new Set();
-    pg.bays.forEach((b) => b.shelves.forEach((s) => s.items.forEach((i) => used.add(i.productId))));
+    eachItem(pg, (i) => used.add(i.productId));
     const data = {
-      format: 'tanawari-planogram', version: 2, exportedAt: new Date().toISOString(),
+      format: 'tanawari-planogram', version: 3, exportedAt: new Date().toISOString(),
       planogram: pg, products: await portableProducts(Store.products.filter((p) => used.has(p.id))),
     };
     U.download(`棚割_${U.safeName(pg.name)}_${U.stamp()}.json`, JSON.stringify(data), 'application/json');
   }
 
   async function importPlanogram(data) {
-    if (data?.format !== 'tanawari-planogram' || !data.planogram?.bays) throw new Error('棚割ファイルの形式ではありません');
+    if (data?.format !== 'tanawari-planogram' || !(data.planogram?.panels || data.planogram?.bays)) throw new Error('棚割ファイルの形式ではありません');
     toast('読み込み中…', '', 0);
     const incoming = [];
     for (const raw of data.products || []) {
@@ -927,13 +996,9 @@
       incoming.forEach((x) => { if (x.product) st.products.push(x.product); });
       const pg = Store.normalizePlanogram(data.planogram);
       pg.id = U.uid();
-      pg.bays.forEach((b) => {
-        b.id = U.uid();
-        b.shelves.forEach((s) => {
-          s.id = U.uid();
-          s.items.forEach((i) => { i.id = U.uid(); i.productId = idMap.get(i.productId) || i.productId; });
-        });
-      });
+      const copy = clonePlanogramParts(pg);
+      eachItem(copy, (i) => { i.productId = idMap.get(i.productId) || i.productId; });
+      Object.assign(pg, copy);
       if (st.planograms.some((p) => p.name === pg.name)) pg.name += '（読込）';
       st.planograms.push(pg);
       newId = pg.id;
@@ -986,7 +1051,7 @@
   async function backup() {
     toast('バックアップを作成中…', '', 0);
     const data = {
-      format: 'tanawari-backup', version: 2, exportedAt: new Date().toISOString(),
+      format: 'tanawari-backup', version: 3, exportedAt: new Date().toISOString(),
       products: await portableProducts(Store.products), planograms: Store.planograms,
     };
     U.download(`棚割ツール_バックアップ_${U.stamp()}.json`, JSON.stringify(data), 'application/json');
@@ -1004,7 +1069,7 @@
         st.products.push(p);
       }
       const pg = sample.planograms[0];
-      pg.bays.forEach((b) => b.shelves.forEach((s) => s.items.forEach((i) => { i.productId = idMap.get(i.productId) || i.productId; })));
+      eachItem(pg, (i) => { i.productId = idMap.get(i.productId) || i.productId; });
       st.planograms.push(pg);
       pgId = pg.id;
     });
@@ -1018,19 +1083,19 @@
     const pg = plan();
     if (!pg) return;
     const map = productMap();
-    const rows = [['棚割名', '店舗', '本', '段(上から)', '段の種類', '位置(左から)', 'JAN', '品番', '商品名', '作品名', 'キャラクター', '商品種別', '販売形態',
+    const rows = [['棚割名', '店舗', 'パネル', '段(上から)', '種類', '床からの高さmm', '位置(左から)', 'JAN', '品番', '商品名', '作品名', 'キャラクター', '商品種別', '販売形態',
       'フェイス', '積段', '奥行/掛け数', '陳列量', '占有幅mm', '売価', '陳列金額']];
-    pg.bays.forEach((bay, bi) => bay.shelves.forEach((sh, si) => sh.items.forEach((it, ii) => {
+    eachPart(pg, (part, panel, pi, ki) => part.items.forEach((it, ii) => {
       const p = map.get(it.productId);
-      const q = qty(it, p, bay, sh);
-      rows.push([pg.name, pg.store, bi + 1, si + 1, shelfLabel(sh), ii + 1, p?.jan, p?.sku, p?.name || '不明な商品', p?.title, p?.character, p?.kind, p?.sales,
-        it.facings, stackOf(it, sh), depthCount(p, bay, sh), q, (p?.width || 0) * it.facings, p?.price, q * (p?.price || 0)]);
-    })));
+      const q = qty(it, p, part);
+      rows.push([pg.name, pg.store, pi + 1, ki + 1, partName(part), part.y, ii + 1, p?.jan, p?.sku, p?.name || '不明な商品', p?.title, p?.character, p?.kind, p?.sales,
+        it.facings, stackOf(it, part), depthCount(p, part), q, (p?.width || 0) * it.facings, p?.price, q * (p?.price || 0)]);
+    }));
     U.download(`棚割表_${U.safeName(pg.name)}_${U.stamp()}.csv`, U.toCSV(rows), 'text/csv');
   }
 
   function zoomTo(scale) {
-    ui.scale = U.clamp(Math.round(scale * 100) / 100, 0.08, 1.5);
+    ui.scale = U.clamp(Math.round(scale * 100) / 100, 0.1, 1.5);
     savePrefs();
     scheduleRender();
   }
@@ -1038,10 +1103,193 @@
   function zoomFit() {
     const pg = plan();
     if (!pg) return;
-    const totalW = pg.bays.reduce((a, b) => a + b.width, 0);
-    const maxH = Math.max(...pg.bays.map((b) => Math.max(b.height, bayTotalHeight(b))));
+    const totalW = pg.panels.reduce((a, p) => a + p.width + G.POST * 2, 0);
+    const maxH = Math.max(...pg.panels.map((p) => p.height));
     const r = el.canvas.getBoundingClientRect();
-    zoomTo(Math.min((r.width - 140 - pg.bays.length * 4) / totalW, (r.height - 90) / maxH));
+    // パネルごとの余白（高さ表示・間隔）と、見出し・床・追加ボタンの分を差し引く
+    zoomTo(Math.min((r.width - 110 - pg.panels.length * 64) / totalW, (r.height - 100) / maxH));
+  }
+
+  // ---------- 画像で保存（お店に送る棚割図。パネル 1 台ごとに 1 枚） ----------
+  const FONT = '"Hiragino Sans","Hiragino Kaku Gothic ProN","Yu Gothic","Meiryo","Noto Sans JP",sans-serif';
+
+  function loadImg(src) {
+    return new Promise((resolve) => {
+      if (!src) { resolve(null); return; }
+      const img = new Image();
+      // クラウドの画像は CORS が許可されている場合のみ描画（許可がなければ画像なしで描く）
+      if (/^https?:/.test(src)) img.crossOrigin = 'anonymous';
+      img.onload = () => resolve(img);
+      img.onerror = () => resolve(null);
+      img.src = src;
+    });
+  }
+
+  /** maxW に収まるように折り返す（最大 maxLines 行、あふれたら …） */
+  function wrapText(ctx, text, maxW, maxLines) {
+    const lines = [];
+    let line = '';
+    for (const ch of String(text)) {
+      if (ctx.measureText(line + ch).width > maxW && line) {
+        lines.push(line);
+        line = ch;
+        if (lines.length === maxLines) break;
+      } else line += ch;
+    }
+    if (lines.length < maxLines && line) lines.push(line);
+    else if (lines.length === maxLines && line) {
+      let last = lines[maxLines - 1];
+      while (last && ctx.measureText(last + '…').width > maxW) last = last.slice(0, -1);
+      lines[maxLines - 1] = last + '…';
+    }
+    return lines;
+  }
+
+  async function panelImage(pg, panel, pi, map) {
+    const k = 1; // 1mm = 1px（さらに 2 倍の解像度で出力）
+    const DPR = 2;
+    const M = 50;
+    const headH = 96;
+    const panelW = (panel.width + G.POST * 2) * k;
+    const W = Math.max(panelW + M * 2 + 60, 640);
+    const H = headH + panel.height * k + 40 + M;
+    const ox = (W - panelW) / 2;
+    const floorY = headH + panel.height * k;
+    const X = (mm) => ox + (G.POST + mm) * k; // 内寸の左端からの mm → px
+    const Y = (mm) => floorY - mm * k; // 床からの mm → px
+
+    const canvas = document.createElement('canvas');
+    canvas.width = W * DPR;
+    canvas.height = H * DPR;
+    const ctx = canvas.getContext('2d');
+    ctx.scale(DPR, DPR);
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, W, H);
+
+    // 見出し
+    ctx.fillStyle = '#222';
+    ctx.textBaseline = 'top';
+    ctx.font = `bold 24px ${FONT}`;
+    ctx.fillText(wrapText(ctx, `${pg.name}　パネル${pi + 1}${panel.name ? `：${panel.name}` : ''}`, W - M * 2, 1)[0], M, 22);
+    ctx.font = `14px ${FONT}`;
+    ctx.fillStyle = '#555';
+    ctx.fillText([pg.store, `W${fmt(panel.width)}×H${fmt(panel.height)}mm`, `${U.dateTime(pg.updatedAt)} 更新`].filter(Boolean).join('　／　'), M, 58);
+
+    // 什器
+    const top = Y(panel.height);
+    ctx.fillStyle = '#d9b98c'; // 有孔ボード
+    ctx.fillRect(ox + G.POST * k, top + G.TOP * k, panel.width * k, (panel.height - G.TOP - G.BASE) * k);
+    ctx.fillStyle = 'rgba(90,60,30,.35)';
+    for (let y = G.BASE + G.PITCH; y < panel.height - G.TOP; y += G.PITCH) {
+      for (let x = G.PITCH / 2; x < panel.width; x += G.PITCH) {
+        ctx.beginPath(); ctx.arc(X(x), Y(y), 1.6, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+    ctx.fillStyle = '#fafafa';
+    ctx.strokeStyle = '#999';
+    ctx.lineWidth = 1;
+    for (const x of [ox, ox + (G.POST + panel.width) * k]) {
+      ctx.fillRect(x, top, G.POST * k, panel.height * k - G.BASE * k);
+      ctx.strokeRect(x + 0.5, top + 0.5, G.POST * k - 1, panel.height * k - G.BASE * k - 1);
+    }
+    ctx.fillRect(ox, top, panelW, G.TOP * k);
+    ctx.strokeRect(ox + 0.5, top + 0.5, panelW - 1, G.TOP * k - 1);
+    ctx.fillStyle = '#eee';
+    ctx.fillRect(ox, Y(G.BASE), panelW, G.BASE * k * 0.45);
+    ctx.strokeRect(ox + 0.5, Y(G.BASE) + 0.5, panelW - 1, G.BASE * k * 0.45);
+    ctx.fillStyle = '#555';
+    for (const cx of [ox + 40 * k, ox + panelW - 40 * k]) {
+      ctx.beginPath(); ctx.arc(cx, floorY - 16 * k, 15 * k, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.strokeStyle = '#777';
+    ctx.beginPath(); ctx.moveTo(M / 2, floorY + 0.5); ctx.lineTo(W - M / 2, floorY + 0.5); ctx.stroke();
+
+    // 商品の画像を先に読み込む
+    const lays = panel.parts.map((part) => layout(part, map));
+    const imgs = new Map();
+    await Promise.all([...new Set(lays.flat().map((L) => L.p?.image).filter(Boolean))]
+      .map(async (ref) => imgs.set(ref, await loadImg(Images.url(ref)))));
+
+    let missing = 0;
+    const names = [];
+    panel.parts.forEach((part, ki) => {
+      const hook = isHook(part);
+      // 棚板・フックバー
+      ctx.fillStyle = hook ? '#8a9097' : '#c8a06a';
+      ctx.fillRect(ox + G.POST * k - 3, Y(part.y), panel.width * k + 6, thick(part) * k);
+      ctx.strokeStyle = hook ? '#5d6368' : '#8b6a3e';
+      ctx.strokeRect(ox + G.POST * k - 2.5, Y(part.y) + 0.5, panel.width * k + 5, thick(part) * k - 1);
+      lays[ki].forEach((L) => {
+        const img = L.p ? imgs.get(L.p.image) : null;
+        if (L.p?.image && !img) missing++;
+        const color = L.p ? colorOf(L.p) : '#bbb';
+        for (let r = 0; r < L.rows; r++) {
+          for (let c = 0; c < L.cols; c++) {
+            const cx = X(L.x + c * L.cw);
+            const cy = Y(L.bottom + (r + 1) * L.ch);
+            const cw = L.cw * k;
+            const ch = L.ch * k;
+            if (hook) { // フック
+              ctx.strokeStyle = '#444'; ctx.lineWidth = 2;
+              ctx.beginPath(); ctx.moveTo(cx + cw / 2, Y(part.y - G.BAR_T)); ctx.lineTo(cx + cw / 2, cy + 6); ctx.stroke();
+              ctx.lineWidth = 1;
+            }
+            if (img) { // 縦横比を保ったまま、入力寸法の枠に収める
+              const sc = Math.min(cw / img.naturalWidth, ch / img.naturalHeight);
+              const iw = img.naturalWidth * sc;
+              const ih = img.naturalHeight * sc;
+              ctx.drawImage(img, cx + (cw - iw) / 2, hook ? cy : cy + ch - ih, iw, ih);
+            } else {
+              ctx.fillStyle = color;
+              ctx.fillRect(cx, cy, cw, ch);
+            }
+            ctx.strokeStyle = 'rgba(0,0,0,.25)';
+            ctx.strokeRect(cx + 0.5, cy + 0.5, cw - 1, ch - 1);
+          }
+        }
+        // 商品名（画像の下）
+        const below = hook ? Y(L.bottom) : Y(part.y - G.SHELF_T);
+        names.push({ x: X(L.x), y: below + 3, w: L.w * k, text: (L.p ? L.p.name : '不明な商品') + (L.it.facings > 1 ? `（${L.it.facings}F）` : '') });
+      });
+    });
+    // 名前は最後に描き、白地を敷いて読みやすくする
+    ctx.font = `12px ${FONT}`;
+    ctx.textBaseline = 'top';
+    for (const n of names) {
+      const lines = wrapText(ctx, n.text, Math.max(n.w - 4, 30), 2);
+      const tw = Math.max(...lines.map((l) => ctx.measureText(l).width));
+      ctx.fillStyle = 'rgba(255,255,255,.9)';
+      ctx.fillRect(n.x + (n.w - tw) / 2 - 3, n.y - 1, tw + 6, lines.length * 15 + 2);
+      ctx.fillStyle = '#111';
+      lines.forEach((l, i) => ctx.fillText(l, n.x + (n.w - ctx.measureText(l).width) / 2, n.y + i * 15));
+    }
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+    return { blob, missing };
+  }
+
+  /** panelId を省略すると、全パネルを 1 台ずつ別の画像で保存 */
+  async function exportImages(panelId) {
+    const pg = plan();
+    if (!pg) return;
+    const map = productMap();
+    const targets = pg.panels.map((panel, pi) => ({ panel, pi })).filter((x) => !panelId || x.panel.id === panelId);
+    toast('画像を作成中…', '', 0);
+    try {
+      let missing = 0;
+      for (const { panel, pi } of targets) {
+        const r = await panelImage(pg, panel, pi, map);
+        const blob = r.blob;
+        missing += r.missing;
+        U.download(`${U.safeName(pg.name)}_パネル${pi + 1}${panel.name ? '_' + U.safeName(panel.name) : ''}.png`, blob);
+        if (targets.length > 1) await new Promise((r) => setTimeout(r, 400)); // 連続ダウンロードの取りこぼし防止
+      }
+      const done = targets.length > 1 ? `パネル ${targets.length} 台分の画像を保存しました` : '画像を保存しました';
+      if (missing) toast(`${done}。商品画像 ${missing} 件を描けなかったため色の枠で表示しています（クラウドの画像の場合は docs/firebase-setup.md の CORS 設定を確認してください）`, '', 9000);
+      else toast(done, 'ok');
+    } catch (e) {
+      console.error(e);
+      toast(`画像を作成できませんでした：${e.message || e}`, 'bad', 6000);
+    }
   }
 
   // ---------- ログイン ----------
@@ -1059,25 +1307,12 @@
       <button data-action="sign-out">ログアウト</button>`;
   }
 
-  // ---------- 新規作成ダイアログのひな形 ----------
-  const PRESETS = {
-    wall: { hooks: 5, shelves: 0, width: 900, height: 1800, depth: 300, base: 100, bays: 3 },
-    mix: { hooks: 3, shelves: 2, width: 900, height: 1800, depth: 450, base: 100, bays: 3 },
-    gondola: { hooks: 0, shelves: 5, width: 900, height: 1800, depth: 450, base: 100, bays: 3 },
-    end: { hooks: 2, shelves: 3, width: 600, height: 1500, depth: 450, base: 100, bays: 1 },
-    counter: { hooks: 3, shelves: 0, width: 450, height: 900, depth: 200, base: 0, bays: 1 },
-  };
-  function applyPreset() {
-    const p = PRESETS[$('#pg-preset').value];
-    if (p) for (const [k, v] of Object.entries(p)) el.pgForm.elements[k].value = v;
-  }
-
   // ---------- アクション ----------
   const needPlan = (fn) => (...args) => { if (plan()) fn(...args); };
+  const sel = () => ui.selection || {};
   const actions = {
     'pg-new': () => {
       el.pgForm.reset();
-      applyPreset();
       el.pgDialog.returnValue = '';
       el.pgDialog.showModal();
     },
@@ -1085,8 +1320,7 @@
       const src = plan();
       let id;
       Store.commit((st) => {
-        const copy = { ...structuredClone(src), id: U.uid(), name: `${src.name} のコピー` };
-        copy.bays = src.bays.map(cloneBay);
+        const copy = { ...structuredClone(src), id: U.uid(), name: `${src.name} のコピー`, ...clonePlanogramParts(src) };
         st.planograms.push(copy);
         id = copy.id;
       });
@@ -1101,6 +1335,10 @@
       ui.selection = null;
       toast('棚割を削除しました（「元に戻す」で戻せます）');
     }),
+    'memo-toggle': () => {
+      el.memo.hidden = !el.memo.hidden;
+      if (!el.memo.hidden) $('#pg-note').focus();
+    },
     undo: () => Store.undo(),
     redo: () => Store.redo(),
     'view-chart': () => { ui.view = 'chart'; savePrefs(); scheduleRender(); },
@@ -1109,6 +1347,8 @@
     'export-json': exportPlanogramJSON,
     'import-json': () => importJSONFile('planogram'),
     'export-table-csv': exportTableCSV,
+    'export-images': needPlan(() => exportImages()),
+    'panel-image': (btn) => exportImages(btn.dataset.panelId),
     print: needPlan(() => {
       if (ui.view === 'chart') zoomFit();
       setTimeout(() => window.print(), 150);
@@ -1139,94 +1379,195 @@
     },
     'image-pick': async () => { const [f] = await U.pickFiles('image/*'); handleDialogImage(f); },
     'image-clear': () => setDialogImage(''),
-    'image-fit-height': () => {
-      const img = $('#image-preview');
-      const f = el.productForm.elements;
-      if (!img.naturalWidth || !(U.num(f.width.value) > 0)) { $('#product-error').textContent = '先に幅を入力してください。'; return; }
-      f.height.value = Math.round(U.num(f.width.value) * (img.naturalHeight / img.naturalWidth));
-    },
     'products-import': importProductsCSV,
     'products-export': exportProductsCSV,
     'products-template': exportTemplateCSV,
     'images-bulk': bulkImages,
     step: (btn) => step(btn.dataset.field, Number(btn.dataset.delta)),
-    'item-move': (btn) => moveItem(ui.selection.id, Number(btn.dataset.dx || 0), Number(btn.dataset.dy || 0)),
-    'item-delete': () => deleteItem(ui.selection.id),
+    'item-move': (btn) => moveItem(sel().id, Number(btn.dataset.dx || 0), Number(btn.dataset.dy || 0)),
+    'item-delete': () => deleteItem(sel().id),
     'item-edit-product': () => {
-      const loc = locateItem(plan(), ui.selection.id);
+      const loc = locateItem(plan(), sel().id);
       if (loc) openProductDialog(loc.item.productId);
     },
-    'shelf-type': (btn) => {
-      Store.commit(() => { const l = locateShelf(plan(), ui.selection.id); if (l) l.shelf.type = btn.dataset.type; });
+    'part-fit': () => fillPart(sel().id),
+    'part-clear': () => {
+      Store.commit(() => { const l = locatePart(plan(), sel().id); if (l) l.part.items = []; });
     },
-    'shelf-add': (btn) => {
-      let newId;
+    'part-type': () => {
       Store.commit(() => {
-        const l = locateShelf(plan(), ui.selection.id);
-        const s = Store.makeShelf(l.shelf.height, l.shelf.type);
-        s.hookLength = l.shelf.hookLength;
-        l.bay.shelves.splice(l.si + Number(btn.dataset.pos), 0, s);
-        newId = s.id;
+        const l = locatePart(plan(), sel().id);
+        if (!l) return;
+        l.part.type = isHook(l.part) ? 'shelf' : 'hook';
+        l.part.y = clampY(l.panel, l.part, l.part.y);
+        Store.sortParts(l.panel);
       });
-      select({ type: 'shelf', id: newId });
     },
-    'shelf-clear': () => {
-      Store.commit(() => { const l = locateShelf(plan(), ui.selection.id); if (l) l.shelf.items = []; });
+    'part-delete': () => deletePart(sel().id),
+    'panel-add': (btn) => {
+      const { panel, pi } = locatePanel(plan(), sel().id);
+      addPanel(pi + Number(btn.dataset.pos), panel);
     },
-    'shelf-fit': () => fillShelf(ui.selection.id),
-    'shelf-delete': () => {
-      const l = locateShelf(plan(), ui.selection.id);
-      if (l.shelf.items.length && !confirm('この段には商品が配置されています。段ごと削除しますか？')) return;
-      Store.commit(() => {
-        const x = locateShelf(plan(), ui.selection.id);
-        if (x && x.bay.shelves.length > 1) x.bay.shelves.splice(x.si, 1);
-      });
-      select({ type: 'bay', id: l.bay.id });
-    },
-    'bay-add': (btn) => {
-      const { bay, bi } = locateBay(plan(), ui.selection.id);
-      addBay(bi + Number(btn.dataset.pos), bay);
-    },
-    'bay-add-end': () => addBay(plan().bays.length),
-    'bay-duplicate': () => {
+    'panel-add-end': () => addPanel(plan().panels.length),
+    'panel-duplicate': () => {
       let newId;
       Store.commit(() => {
         const pg = plan();
-        const { bay, bi } = locateBay(pg, ui.selection.id);
-        const c = cloneBay(bay);
-        pg.bays.splice(bi + 1, 0, c);
+        const { panel, pi } = locatePanel(pg, sel().id);
+        const c = clonePanel(panel);
+        pg.panels.splice(pi + 1, 0, c);
         newId = c.id;
       });
-      select({ type: 'bay', id: newId });
+      select({ type: 'panel', id: newId });
     },
-    'bay-delete': () => {
-      const { bay, bi } = locateBay(plan(), ui.selection.id);
-      const n = bay.shelves.reduce((a, s) => a + s.items.length, 0);
-      if (n && !confirm(`${bi + 1}本目には ${n} 件の商品が配置されています。削除しますか？`)) return;
+    'panel-delete': () => {
+      const { panel, pi } = locatePanel(plan(), sel().id);
+      const n = panel.parts.reduce((a, s) => a + s.items.length, 0);
+      if (n && !confirm(`パネル${pi + 1}には ${n} 件の商品が配置されています。削除しますか？`)) return;
       Store.commit(() => {
         const pg = plan();
-        if (pg.bays.length > 1) pg.bays.splice(bi, 1);
+        if (pg.panels.length > 1) pg.panels.splice(pi, 1);
       });
       select(null);
     },
-    'bay-equalize': () => {
-      Store.commit(() => {
-        const { bay } = locateBay(plan(), ui.selection.id);
-        const h = Math.floor((bay.height - bay.base) / bay.shelves.length);
-        bay.shelves.forEach((s) => { s.height = h; });
-      });
-    },
-    'bay-shelf-add': (btn) => {
-      Store.commit(() => {
-        const { bay } = locateBay(plan(), ui.selection.id);
-        const hook = btn.dataset.type === 'hook';
-        const ref = hook ? bay.shelves.find(isHook) : [...bay.shelves].reverse().find((x) => !isHook(x));
-        const s = Store.makeShelf(ref?.height || 270, hook ? 'hook' : 'shelf');
-        if (hook) bay.shelves.unshift(s); else bay.shelves.push(s);
-      });
-    },
     'show-warnings': () => { ui.selection = null; ui.view = 'chart'; scheduleRender(); },
   };
+
+  // ---------- ドラッグ＆ドロップ ----------
+  /** ポインタ位置にあるパネルと、パネル内の座標（mm） */
+  function panelAt(e) {
+    let best = null;
+    for (const b of $$('.panel-body', el.canvas)) {
+      const r = b.getBoundingClientRect();
+      if (e.clientY < r.top - 60 || e.clientY > r.bottom + 60) continue;
+      const dx = e.clientX < r.left ? r.left - e.clientX : e.clientX > r.right ? e.clientX - r.right : 0;
+      if (dx <= 40 && (!best || dx < best.dx)) best = { b, r, dx };
+    }
+    const loc = best && locatePanel(plan(), best.b.dataset.panelBody);
+    if (!loc) return null;
+    const s = ui.scale;
+    return { ...loc, r: best.r, x: (e.clientX - best.r.left) / s - G.POST, y: loc.panel.height - (e.clientY - best.r.top) / s };
+  }
+
+  /** 棚板・フックバーの落とし先 */
+  function partTarget(e) {
+    const at = panelAt(e);
+    if (!at) return null;
+    const src = drag.type === 'part' ? locatePart(plan(), drag.partId) : null;
+    const type = src ? src.part.type : drag.partType;
+    const t = type === 'hook' ? G.BAR_T : G.SHELF_T;
+    const y = U.clamp(Store.snap(at.y + (src ? drag.grab : t / 2)), G.BASE + t, yMax(at.panel));
+    return { at, y, type };
+  }
+
+  /** 商品の落とし先：いちばん近い棚板・フックバーと、左から何番目か */
+  function itemTarget(e) {
+    const at = panelAt(e);
+    if (!at || !at.panel.parts.length) return null;
+    const map = productMap();
+    let best = null;
+    for (const part of at.panel.parts) {
+      const lay = layout(part, map);
+      const zh = Math.max(120, ...lay.map((L) => L.h));
+      const lo = isHook(part) ? part.y - G.BAR_T - zh : part.y - G.SHELF_T;
+      const hi = isHook(part) ? part.y : part.y + zh;
+      const d = at.y < lo ? lo - at.y : at.y > hi ? at.y - hi : 0;
+      if (!best || d < best.d) best = { part, lay, d, lo, hi };
+    }
+    if (best.d > 250) return null;
+    const last = best.lay[best.lay.length - 1];
+    let index = best.lay.length;
+    let xmm = last ? last.x + last.w : 0;
+    for (const L of best.lay) {
+      if (at.x < L.x + L.w / 2) { index = L.index; xmm = L.x; break; }
+    }
+    return { at, part: best.part, index, xmm, lo: best.lo, hi: best.hi };
+  }
+
+  function showIndicator(box, label = '', horizontal = false) {
+    const ind = el.indicator;
+    ind.classList.toggle('h', horizontal);
+    Object.assign(ind.style, { left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, height: `${box.height}px` });
+    ind.firstElementChild.textContent = label;
+    ind.firstElementChild.hidden = !label;
+    ind.hidden = false;
+  }
+
+  function onCanvasDragOver(e) {
+    if (!drag) return;
+    const s = ui.scale;
+    if (drag.type === 'newpart' || drag.type === 'part') {
+      const t = partTarget(e);
+      if (!t) { el.indicator.hidden = true; return; }
+      e.preventDefault();
+      e.dataTransfer.dropEffect = drag.type === 'part' ? 'move' : 'copy';
+      showIndicator({ left: t.at.r.left + G.POST * s, top: t.at.r.top + (t.at.panel.height - t.y) * s - 1, width: t.at.panel.width * s, height: 3 },
+        `${t.type === 'hook' ? 'フックバー' : '棚板'} ${fmt(t.y)}mm`, true);
+      return;
+    }
+    const t = itemTarget(e);
+    if (!t) { el.indicator.hidden = true; return; }
+    e.preventDefault();
+    e.dataTransfer.dropEffect = drag.type === 'product' ? 'copy' : 'move';
+    showIndicator({ left: t.at.r.left + (G.POST + Math.min(t.xmm, t.at.panel.width)) * s - 2, top: t.at.r.top + (t.at.panel.height - t.hi) * s, width: 4, height: (t.hi - t.lo) * s });
+  }
+
+  function onCanvasDrop(e) {
+    if (!drag) return;
+    el.indicator.hidden = true;
+    const d = drag;
+    if (d.type === 'newpart' || d.type === 'part') {
+      const t = partTarget(e);
+      if (!t) return;
+      e.preventDefault();
+      if (d.type === 'newpart') { addPart(t.at.panel.id, d.partType, t.y); return; }
+      Store.commit(() => {
+        const pg = plan();
+        const src = locatePart(pg, d.partId);
+        const dest = locatePanel(pg, t.at.panel.id);
+        if (!src || !dest) return;
+        if (src.panel !== dest.panel) {
+          src.panel.parts.splice(src.panel.parts.indexOf(src.part), 1);
+          dest.panel.parts.push(src.part);
+        }
+        src.part.y = clampY(dest.panel, src.part, t.y);
+        Store.sortParts(dest.panel);
+      });
+      select({ type: 'part', id: d.partId });
+      return;
+    }
+    const t = itemTarget(e);
+    if (!t) return;
+    e.preventDefault();
+    let selectId = null;
+    Store.commit(() => {
+      const pg = plan();
+      const dest = locatePart(pg, t.part.id);
+      if (!dest) return;
+      if (d.type === 'product') {
+        const it = Store.makeItem(d.productId);
+        dest.part.items.splice(t.index, 0, it);
+        selectId = it.id;
+      } else {
+        const src = locateItem(pg, d.itemId);
+        if (!src) return;
+        let to = t.index;
+        if (src.part === dest.part && src.index < to) to--;
+        src.part.items.splice(src.index, 1);
+        dest.part.items.splice(to, 0, src.item);
+        selectId = src.item.id;
+      }
+    });
+    if (selectId) select({ type: 'item', id: selectId });
+  }
+
+  /** パーツ一覧（左）をクリック：選択中（なければ 1 枚目）のパネルの空いている高さに付ける */
+  function addPartByClick(type) {
+    const pg = plan();
+    if (!pg) return;
+    const { panel } = selectedPanel(pg) || { panel: pg.panels[0] };
+    addPart(panel.id, type, freeY(panel, type));
+  }
 
   // ---------- イベント ----------
   function bindEvents() {
@@ -1237,23 +1578,25 @@
         if (btn.type === 'button' || !btn.closest('form')) e.preventDefault();
         actions[btn.dataset.action](btn);
       }
-      const menu = $('details.menu');
-      if (menu.open && !menu.contains(e.target)) menu.open = false;
+      $$('details.menu[open]').forEach((m) => { if (!m.contains(e.target)) m.open = false; });
+      if (!el.memo.hidden && !e.target.closest('.memo-wrap')) el.memo.hidden = true;
     });
 
     el.pgSelect.addEventListener('change', () => { ui.selection = null; Store.setCurrent(el.pgSelect.value); });
-    el.colorBy.addEventListener('change', () => { ui.colorBy = el.colorBy.value; savePrefs(); scheduleRender(); });
-    el.showImages.addEventListener('change', () => { ui.showImages = el.showImages.checked; savePrefs(); scheduleRender(); });
+    $$('[data-pg-field]').forEach((f) => {
+      f.addEventListener('change', () => setField(`pg.${f.dataset.pgField}`, f.value));
+      if (f.tagName === 'INPUT') f.addEventListener('keydown', (e) => { if (e.key === 'Enter') f.blur(); });
+    });
 
     // キャンバス：選択
     el.canvas.addEventListener('click', (e) => {
       if (e.target.closest('[data-action]')) return;
-      const item = e.target.closest('.item');
-      const shelf = e.target.closest('.shelf');
-      const head = e.target.closest('.bay-head');
+      const item = e.target.closest('.item, .item-name');
+      const part = e.target.closest('[data-part]');
+      const panel = e.target.closest('[data-panel-head], .panel-body');
       if (item) select({ type: 'item', id: item.dataset.item });
-      else if (shelf) select({ type: 'shelf', id: shelf.dataset.shelf });
-      else if (head) select({ type: 'bay', id: head.dataset.bayHead });
+      else if (part) select({ type: 'part', id: part.dataset.part });
+      else if (panel) select({ type: 'panel', id: panel.closest('.panel').dataset.panel });
       else { ui.highlight = null; select(null); }
     });
     el.canvas.addEventListener('dblclick', (e) => {
@@ -1273,7 +1616,30 @@
       if (tr) { ui.view = 'chart'; savePrefs(); select({ type: 'item', id: tr.dataset.selectItem }); }
     });
 
-    // インスペクター
+    // 左：パーツ一覧と設定
+    el.palette.addEventListener('dragstart', (e) => {
+      const card = e.target.closest('[data-new-part]');
+      if (!card) return;
+      drag = { type: 'newpart', partType: card.dataset.newPart };
+      e.dataTransfer.setData('text/plain', card.dataset.newPart);
+      e.dataTransfer.effectAllowed = 'copy';
+    });
+    el.palette.addEventListener('click', (e) => {
+      const card = e.target.closest('[data-new-part]');
+      if (card) addPartByClick(card.dataset.newPart);
+    });
+    el.palette.addEventListener('dragover', (e) => {
+      if (drag?.type === 'part') { e.preventDefault(); el.palette.classList.add('trash'); }
+    });
+    el.palette.addEventListener('dragleave', () => el.palette.classList.remove('trash'));
+    el.palette.addEventListener('drop', (e) => {
+      el.palette.classList.remove('trash');
+      if (drag?.type !== 'part') return;
+      e.preventDefault();
+      const id = drag.partId;
+      drag = null;
+      deletePart(id);
+    });
     el.inspector.addEventListener('change', (e) => {
       const f = e.target.dataset.field;
       if (f && !e.target.matches('button')) setField(f, e.target.value);
@@ -1286,7 +1652,7 @@
       if (li) select({ type: li.dataset.gotoType, id: li.dataset.gotoId });
     });
 
-    // 商品リスト
+    // 右：商品リスト
     el.search.addEventListener('input', () => { ui.search = el.search.value; scheduleRender(); });
     el.filterTitle.addEventListener('change', () => { ui.filterTitle = el.filterTitle.value; scheduleRender(); });
     el.filterKind.addEventListener('change', () => { ui.filterKind = el.filterKind.value; scheduleRender(); });
@@ -1301,8 +1667,6 @@
       const row = e.target.closest('.product');
       if (row) openProductDialog(row.dataset.product);
     });
-
-    // ドラッグ＆ドロップ（配置）
     el.productList.addEventListener('dragstart', (e) => {
       const row = e.target.closest('.product');
       if (!row) return;
@@ -1310,40 +1674,7 @@
       e.dataTransfer.setData('text/plain', row.dataset.product);
       e.dataTransfer.effectAllowed = 'copy';
     });
-    el.canvas.addEventListener('dragstart', (e) => {
-      const item = e.target.closest('.item');
-      if (!item) return;
-      drag = { type: 'item', itemId: item.dataset.item };
-      e.dataTransfer.setData('text/plain', item.dataset.item);
-      e.dataTransfer.effectAllowed = 'move';
-      requestAnimationFrame(() => item.classList.add('dragging'));
-    });
-    el.canvas.addEventListener('dragover', (e) => {
-      const target = dropTarget(e);
-      if (!target) { el.indicator.hidden = true; return; }
-      e.preventDefault();
-      e.dataTransfer.dropEffect = drag.type === 'product' ? 'copy' : 'move';
-      const r = target.shelfEl.getBoundingClientRect();
-      Object.assign(el.indicator.style, { left: `${target.x - 2}px`, top: `${r.top}px`, height: `${r.height}px` });
-      el.indicator.hidden = false;
-    });
-    el.canvas.addEventListener('dragleave', (e) => {
-      if (!el.canvas.contains(e.relatedTarget)) el.indicator.hidden = true;
-    });
-    el.canvas.addEventListener('drop', (e) => {
-      const target = dropTarget(e);
-      el.indicator.hidden = true;
-      if (!target) return;
-      e.preventDefault();
-      applyDrop(target.shelfId, target.index);
-      drag = null;
-    });
-    document.addEventListener('dragend', () => {
-      drag = null;
-      el.indicator.hidden = true;
-      $$('.dragging').forEach((x) => x.classList.remove('dragging'));
-    });
-    // 商品リストへドロップ ＝ 棚から外す
+    // 商品リストへドロップ ＝ 外す
     el.productList.addEventListener('dragover', (e) => {
       if (drag?.type === 'item') { e.preventDefault(); el.productList.classList.add('trash'); }
     });
@@ -1354,6 +1685,37 @@
       e.preventDefault();
       deleteItem(drag.itemId);
       drag = null;
+    });
+
+    // 中央：パネル
+    el.canvas.addEventListener('dragstart', (e) => {
+      const item = e.target.closest('.item');
+      const part = e.target.closest('[data-part]');
+      if (item) {
+        drag = { type: 'item', itemId: item.dataset.item };
+        e.dataTransfer.setData('text/plain', item.dataset.item);
+        e.dataTransfer.effectAllowed = 'move';
+        requestAnimationFrame(() => item.classList.add('dragging'));
+      } else if (part) {
+        const loc = locatePart(plan(), part.dataset.part);
+        const at = panelAt(e);
+        drag = { type: 'part', partId: part.dataset.part, grab: loc && at ? loc.part.y - at.y : 0 };
+        e.dataTransfer.setData('text/plain', part.dataset.part);
+        e.dataTransfer.effectAllowed = 'move';
+        ui.selection = { type: 'part', id: part.dataset.part };
+        requestAnimationFrame(() => $$(`[data-part="${part.dataset.part}"]`).forEach((x) => x.classList.add('dragging')));
+      }
+    });
+    el.canvas.addEventListener('dragover', onCanvasDragOver);
+    el.canvas.addEventListener('dragleave', (e) => {
+      if (!el.canvas.contains(e.relatedTarget)) el.indicator.hidden = true;
+    });
+    el.canvas.addEventListener('drop', (e) => { onCanvasDrop(e); drag = null; });
+    document.addEventListener('dragend', () => {
+      drag = null;
+      el.indicator.hidden = true;
+      $$('.dragging').forEach((x) => x.classList.remove('dragging'));
+      $$('.trash').forEach((x) => x.classList.remove('trash'));
     });
 
     el.zoom.addEventListener('input', () => zoomTo(Number(el.zoom.value)));
@@ -1392,20 +1754,15 @@
     });
 
     // 新規作成ダイアログ
-    $('#pg-preset').addEventListener('change', applyPreset);
     el.pgDialog.addEventListener('close', () => {
       if (el.pgDialog.returnValue !== 'ok') return;
       const d = Object.fromEntries(new FormData(el.pgForm).entries());
       const opts = {
         name: String(d.name).trim() || '新しい棚割',
         store: String(d.store || '').trim(),
-        bays: U.clamp(Math.round(U.num(d.bays, 3)), 1, 40),
-        hooks: U.clamp(Math.round(U.num(d.hooks, 0)), 0, 20),
-        shelves: U.clamp(Math.round(U.num(d.shelves, 0)), 0, 15),
-        width: U.clamp(U.num(d.width, 900), 100, 10000),
-        height: U.clamp(U.num(d.height, 1800), 300, 5000),
-        depth: U.clamp(U.num(d.depth, 450), 50, 3000),
-        base: U.clamp(U.num(d.base, 100), 0, 1000),
+        panels: U.clamp(Math.round(U.num(d.panels, 1)), 1, 30),
+        width: U.clamp(Math.round(U.num(d.width, 900)), 300, 3000),
+        height: U.clamp(Math.round(U.num(d.height, 1500)), 600, 3000),
       };
       let id;
       Store.commit((st) => {
@@ -1415,7 +1772,7 @@
       });
       Store.setCurrent(id);
       ui.selection = null;
-      toast('棚割を作成しました', 'ok');
+      toast('棚割を作成しました。左の棚板・フックバーをパネルにドラッグしてください', 'ok', 5000);
       requestAnimationFrame(() => requestAnimationFrame(zoomFit));
     });
 
@@ -1426,20 +1783,29 @@
       if (mod && !typing && e.key.toLowerCase() === 'z') { e.preventDefault(); if (e.shiftKey) Store.redo(); else Store.undo(); return; }
       if (mod && !typing && e.key.toLowerCase() === 'y') { e.preventDefault(); Store.redo(); return; }
       if (typing || mod || !started) return;
-      if (e.key === 'Escape') { ui.selection = null; ui.highlight = null; scheduleRender(); return; }
-      const sel = ui.selection;
-      if (sel?.type !== 'item') return;
-      const keys = {
-        Delete: () => deleteItem(sel.id),
-        Backspace: () => deleteItem(sel.id),
-        '+': () => step('item.facings', 1),
-        ';': () => step('item.facings', 1),
-        '-': () => step('item.facings', -1),
-        ArrowLeft: () => moveItem(sel.id, -1, 0),
-        ArrowRight: () => moveItem(sel.id, 1, 0),
-        ArrowUp: () => moveItem(sel.id, 0, -1),
-        ArrowDown: () => moveItem(sel.id, 0, 1),
-      };
+      if (e.key === 'Escape') { ui.selection = null; ui.highlight = null; el.memo.hidden = true; scheduleRender(); return; }
+      const s = ui.selection;
+      let keys = {};
+      if (s?.type === 'item') {
+        keys = {
+          Delete: () => deleteItem(s.id),
+          Backspace: () => deleteItem(s.id),
+          '+': () => step('item.facings', 1),
+          ';': () => step('item.facings', 1),
+          '-': () => step('item.facings', -1),
+          ArrowLeft: () => moveItem(s.id, -1, 0),
+          ArrowRight: () => moveItem(s.id, 1, 0),
+          ArrowUp: () => moveItem(s.id, 0, -1),
+          ArrowDown: () => moveItem(s.id, 0, 1),
+        };
+      } else if (s?.type === 'part') {
+        keys = {
+          Delete: () => deletePart(s.id),
+          Backspace: () => deletePart(s.id),
+          ArrowUp: () => step('part.y', G.PITCH),
+          ArrowDown: () => step('part.y', -G.PITCH),
+        };
+      }
       if (keys[e.key]) { e.preventDefault(); keys[e.key](); }
     });
 
@@ -1449,45 +1815,6 @@
     window.addEventListener('beforeunload', (e) => {
       if (uploading || cloudStatus.pending) { e.preventDefault(); e.returnValue = ''; }
     });
-  }
-
-  function dropTarget(e) {
-    if (!drag) return null;
-    const shelfEl = e.target.closest('.shelf');
-    if (!shelfEl) return null;
-    const items = [...shelfEl.querySelectorAll('.item')];
-    const container = shelfEl.querySelector('.shelf-items').getBoundingClientRect();
-    let index = items.length;
-    let x = items.length ? items[items.length - 1].getBoundingClientRect().right : container.left;
-    for (let i = 0; i < items.length; i++) {
-      const r = items[i].getBoundingClientRect();
-      if (e.clientX < r.left + r.width / 2) { index = i; x = r.left; break; }
-    }
-    return { shelfEl, shelfId: shelfEl.dataset.shelf, index, x: Math.min(x, container.right) };
-  }
-
-  function applyDrop(shelfId, index) {
-    const d = drag;
-    let selectId = null;
-    Store.commit(() => {
-      const pg = plan();
-      const dest = locateShelf(pg, shelfId);
-      if (!dest) return;
-      if (d.type === 'product') {
-        const it = Store.makeItem(d.productId);
-        dest.shelf.items.splice(index, 0, it);
-        selectId = it.id;
-      } else {
-        const src = locateItem(pg, d.itemId);
-        if (!src) return;
-        let to = index;
-        if (src.shelf === dest.shelf && src.index < index) to--;
-        src.shelf.items.splice(src.index, 1);
-        dest.shelf.items.splice(to, 0, src.item);
-        selectId = src.item.id;
-      }
-    });
-    if (selectId) select({ type: 'item', id: selectId });
   }
 
   // ---------- 起動 ----------
