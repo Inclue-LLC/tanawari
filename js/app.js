@@ -28,7 +28,7 @@
   let cloudStatus = { pending: 0, error: null };
 
   const el = {
-    pgSelect: $('#pg-select'), canvas: $('#canvas'),
+    pgList: $('#pg-list'), canvas: $('#canvas'),
     inspector: $('#inspector'), palette: $('#parts-palette'), productList: $('#product-list'), search: $('#product-search'),
     unplaced: $('#filter-unplaced'),
     status: $('#statusbar'), zoom: $('#zoom'), indicator: $('#drop-indicator'), toast: $('#toast'),
@@ -240,9 +240,9 @@
 
   function renderHeader(pg) {
     const list = Store.sortedPlanograms();
-    el.pgSelect.innerHTML = list.length
-      ? list.map((p) => `<option value="${esc(p.id)}" ${pg && p.id === pg.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')
-      : '<option value="">（棚割がありません）</option>';
+    el.pgList.innerHTML = list.length
+      ? list.map((p) => `<button data-pg-id="${esc(p.id)}" class="${pg && p.id === pg.id ? 'active' : ''}">${esc(p.name)}</button>`).join('')
+      : '<div class="menu-empty">棚割がありません</div>';
     $$('[data-pg-field]').forEach((f) => {
       f.disabled = !pg;
       if (document.activeElement !== f) f.value = pg ? pg[f.dataset.pgField] : '';
@@ -316,14 +316,14 @@
       const cls = ['part', part.type, selected ? 'selected' : '', stats.bad.has(part.id) ? 'bad' : ''].filter(Boolean).join(' ');
       return `<div class="${cls}" draggable="true" data-part="${esc(part.id)}" title="${partName(part)}　床から ${fmt(part.y)}mm（ドラッグで上下に移動）"
           style="top:${top}px;left:${G.POST * s - 3}px;width:${panel.width * s + 6}px;height:${Math.max(thick(part) * s, 4)}px"></div>
-        <div class="part-tag ${over > 0 ? 'over' : ''} ${selected ? 'selected' : ''}" data-part="${esc(part.id)}" style="top:${top}px"><span class="kind">${partName(part)}</span>${fmt(part.y)}mm${over > 0 ? `<b>+${fmt(over)}</b>` : ''}</div>
+        <div class="part-tag ${over > 0 ? 'over' : ''} ${selected ? 'selected' : ''}" data-part="${esc(part.id)}" style="top:${top}px"><span class="kind">${partName(part)}</span>${over > 0 ? `<b>+${fmt(over)}</b>` : ''}</div>
         ${layout(part, map).map((L) => itemHTML(L, part, panel, s, stats)).join('')}`;
     }).join('');
     const selected = sel.type === 'panel' && sel.id === panel.id;
     const hole = Math.max(G.PITCH * s, 4);
     return `<div class="panel ${selected ? 'selected' : ''}" data-panel="${esc(panel.id)}">
       <div class="panel-head" data-panel-head="${esc(panel.id)}" title="クリックでパネルのサイズを変更" style="width:${Math.max(W, 120)}px">
-        <b>パネル${pi + 1}</b> <span class="pname-text">${esc(panel.name)}</span><small>W${fmt(panel.width)}×H${fmt(panel.height)}</small>
+        <b>パネル${pi + 1}</b><small>W${fmt(panel.width)}×H${fmt(panel.height)}</small>
         <button class="icon-btn" data-action="panel-image" data-panel-id="${esc(panel.id)}" title="このパネルを画像（PNG）で保存">⬇ 画像</button>
       </div>
       <div class="panel-body" data-panel-body="${esc(panel.id)}" style="width:${W}px;height:${H}px;--hole:${hole}px;--post:${G.POST * s}px;--top:${G.TOP * s}px;--base:${G.BASE * s}px">
@@ -409,7 +409,6 @@
   function inspectorPanel(pg) {
     const { panel, pi } = locatePanel(pg, ui.selection.id);
     return `<h3>パネル <small>${pi + 1} / ${pg.panels.length}</small></h3>
-      <label class="field">名称<input data-field="panel.name" value="${esc(panel.name)}" placeholder="例：作品名、新作コーナー"></label>
       <div class="field-grid">
         <label class="field">幅 (mm)<input type="number" data-field="panel.width" min="300" max="3000" step="10" value="${panel.width}"></label>
         <label class="field">高さ (mm)<input type="number" data-field="panel.height" min="600" max="3000" step="10" value="${panel.height}"></label>
@@ -458,22 +457,10 @@
       save = cloudStatus.error
         ? '<span class="bad" title="ネットワークや権限を確認し、ページを再読み込みしてください">⚠ クラウドへの保存に失敗しました</span>'
         : cloudStatus.pending || uploading ? '<span class="muted">保存中…</span>' : '<span class="muted">☁ 共有データに保存済み</span>';
-      save += `<span class="muted">${esc(Store.user())}</span>`;
     } else {
       save = '<span class="muted">このブラウザに自動保存（ローカルモード）</span>';
     }
-    el.status.innerHTML = [
-      pg ? `<span>パネル ${pg.panels.length}</span>` : '',
-      pg ? `<span>SKU ${st.sku}</span>` : '',
-      pg ? `<span>${st.faces} フェイス</span>` : '',
-      pg ? `<span>使用率 ${Math.round(st.usage * 100)}%</span>` : '',
-      pg ? `<span>陳列金額 ${fmt(st.amount)} 円</span>` : '',
-      pg ? (st.warnings.length
-        ? `<span class="bad clickable" data-action="show-warnings">⚠ 警告 ${st.warnings.length} 件</span>`
-        : '<span class="ok">✓ 問題なし</span>') : '',
-      '<span class="spacer"></span>',
-      save,
-    ].join('');
+    el.status.innerHTML = save;
   }
 
   function options(values, selected, allLabel) {
@@ -1159,7 +1146,7 @@
     ctx.fillStyle = '#222';
     ctx.textBaseline = 'top';
     ctx.font = `bold 24px ${FONT}`;
-    ctx.fillText(wrapText(ctx, `${pg.name}　パネル${pi + 1}${panel.name ? `：${panel.name}` : ''}`, W - M * 2, 1)[0], M, 22);
+    ctx.fillText(wrapText(ctx, `${pg.name}　パネル${pi + 1}`, W - M * 2, 1)[0], M, 22);
     ctx.font = `14px ${FONT}`;
     ctx.fillStyle = '#555';
     ctx.fillText([`W${fmt(panel.width)}×H${fmt(panel.height)}mm`, `${U.dateTime(pg.updatedAt)} 更新`].filter(Boolean).join('　／　'), M, 58);
@@ -1208,15 +1195,12 @@
       ctx.fillRect(ox + G.POST * k - 3, Y(part.y), panel.width * k + 6, thick(part) * k);
       ctx.strokeStyle = hook ? '#aab1b9' : '#cfb488';
       ctx.strokeRect(ox + G.POST * k - 2.5, Y(part.y) + 0.5, panel.width * k + 5, thick(part) * k - 1);
-      // 左側に種類と高さ
+      // 左側に種類
       ctx.textBaseline = 'middle';
       ctx.textAlign = 'right';
       ctx.fillStyle = '#333';
       ctx.font = `bold 14px ${FONT}`;
-      ctx.fillText(partName(part), ox - 10, Y(part.y) + thick(part) * k / 2 - 8);
-      ctx.fillStyle = '#777';
-      ctx.font = `12px ${FONT}`;
-      ctx.fillText(`床から ${fmt(part.y)}mm`, ox - 10, Y(part.y) + thick(part) * k / 2 + 9);
+      ctx.fillText(partName(part), ox - 10, Y(part.y) + thick(part) * k / 2);
       ctx.textAlign = 'left';
       ctx.textBaseline = 'top';
       lays[ki].forEach((L) => {
@@ -1282,7 +1266,7 @@
         const r = await panelImage(pg, panel, pi, map);
         const blob = r.blob;
         missing += r.missing;
-        U.download(`${U.safeName(pg.name)}_パネル${pi + 1}${panel.name ? '_' + U.safeName(panel.name) : ''}.png`, blob);
+        U.download(`${U.safeName(pg.name)}_パネル${pi + 1}.png`, blob);
         if (targets.length > 1) await new Promise((r) => setTimeout(r, 400)); // 連続ダウンロードの取りこぼし防止
       }
       const done = targets.length > 1 ? `パネル ${targets.length} 台分の画像を保存しました` : '画像を保存しました';
@@ -1616,7 +1600,13 @@
       if (!el.memo.hidden && !e.target.closest('.memo-wrap')) el.memo.hidden = true;
     });
 
-    el.pgSelect.addEventListener('change', () => { ui.selection = null; Store.setCurrent(el.pgSelect.value); });
+    el.pgList.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-pg-id]');
+      if (!b) return;
+      b.closest('details').open = false;
+      ui.selection = null;
+      Store.setCurrent(b.dataset.pgId);
+    });
     $$('[data-pg-field]').forEach((f) => {
       f.addEventListener('change', () => setField(`pg.${f.dataset.pgField}`, f.value));
       if (f.tagName === 'INPUT') f.addEventListener('keydown', (e) => { if (e.key === 'Enter') f.blur(); });
@@ -1875,7 +1865,11 @@
       return;
     }
     Images.setUploader(Cloud.uploadImage);
-    Cloud.onStatus((s) => { cloudStatus = s; scheduleRender(); });
+    Cloud.onStatus((s) => {
+      if (s.error && !cloudStatus.error) toast('クラウドへの保存に失敗しました。ネットワークや権限を確認し、ページを再読み込みしてください', 'bad', 8000);
+      cloudStatus = s;
+      scheduleRender();
+    });
     let starting = false;
     const allowed = Cloud.domains.map((d) => '@' + d).join('、');
     Cloud.onAuth(async (user) => {

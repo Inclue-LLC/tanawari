@@ -32,7 +32,9 @@ async function signIn(browser, email, errors) {
 
   const b = await signIn(browser, 'bob@inclue-llc.jp', errors);
   await b.waitForSelector('.item', { timeout: 20000 });
-  await b.selectOption('#pg-select', await a.inputValue('#pg-select'));
+  const pgId = await a.evaluate(() => Store.current().id);
+  await b.click('.pg-menu summary');
+  await b.click(`#pg-list [data-pg-id="${pgId}"]`);
   await b.waitForTimeout(300);
   check('B に同じ棚割が見える', (await b.locator('.item').count()) === (await a.locator('.item').count()));
 

@@ -15,7 +15,7 @@ const { ROOT, chromium, check, finish, newPage, fixture } = require('./helpers')
 
   check('サンプルの画像がパネルに表示される', (await page.locator('.item.has-image').count()) > 10);
   check('商品名が画像の下に表示される', (await page.locator('.item-name').count()) === (await page.locator('.item').count()));
-  check('サンプルに警告がない', (await page.textContent('#statusbar')).includes('問題なし'));
+  check('サンプルに警告がない', (await page.textContent('#inspector')).includes('問題なし'));
   check('縦横比が寸法どおりのサンプル画像には枠が出ない', (await page.locator('.item.framed').count()) === 0);
 
   await page.locator('.panel').first().locator('.item').first().click();
@@ -94,7 +94,7 @@ const { ROOT, chromium, check, finish, newPage, fixture } = require('./helpers')
   await page.fill('#pg-name', '春の新作 展開');
   await page.press('#pg-name', 'Enter');
   await page.waitForTimeout(150);
-  check('ヘッダーで棚割名を変更', (await page.textContent('#pg-select')).includes('春の新作 展開'));
+  check('ヘッダーで棚割名を変更', (await page.textContent('#pg-list')).includes('春の新作 展開'));
 
   // 画像で保存（パネルごと）
   const pngs = [];
@@ -151,15 +151,15 @@ const { ROOT, chromium, check, finish, newPage, fixture } = require('./helpers')
   await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('登録しました'));
   check('画像一括登録（JAN 一致 1 件・不一致 1 件）', (await page.textContent('#toast')).includes('1 件登録'));
 
-  await page.click('details.menu:not(.mini) summary');
+  await page.click('.file-menu summary');
   const [dl] = await Promise.all([page.waitForEvent('download'), page.click('[data-action=export-json]')]);
   const file = path.join(os.tmpdir(), `tanawari-export-${Date.now()}.json`);
   fs.copyFileSync(await dl.path(), file);
   check('棚割の書き出しに画像が埋め込まれる', fs.readFileSync(file, 'utf8').includes('data:image/webp'));
-  await page.click('details.menu:not(.mini) summary');
+  await page.click('.file-menu summary');
   const [fc3] = await Promise.all([page.waitForEvent('filechooser'), page.click('[data-action=import-json]')]);
   await fc3.setFiles(file);
-  await page.waitForFunction(() => document.querySelectorAll('#pg-select option').length === 2);
+  await page.waitForFunction(() => document.querySelectorAll('#pg-list [data-pg-id]').length === 2);
   check('棚割の読み込み', true);
 
   await page.waitForTimeout(400);

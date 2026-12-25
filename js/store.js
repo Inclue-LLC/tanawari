@@ -229,7 +229,7 @@ const Store = (() => {
 
     const pg = makePlanogram({ name: 'サンプル：キャラクターグッズ パネル什器', panels: 2, width: 900, height: 1500 });
     const build = (panel, name, parts) => {
-      panel.name = name;
+      panel.name = '';
       panel.parts = parts.map(([type, y, list]) => {
         const part = makePart(type, y);
         part.items = list.map(([k, f, st = 1]) => makeItem(by[k], f, st));

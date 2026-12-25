@@ -10,54 +10,66 @@
   <header class="topbar">
     <div class="brand">棚割</div>
 
-    <!-- 棚割情報（切り替え・名称・メモ） -->
-    <div class="pg-info">
-      <select id="pg-select" title="棚割を切り替え"></select>
-      <input id="pg-name" class="inline-input name" data-pg-field="name" placeholder="棚割名" title="棚割名">
+    <!-- 棚割：名前（編集できる）／ ▾ で切り替え・新規・複製・削除 ／ メモ -->
+    <div class="tb-group">
+      <div class="pg-switch">
+        <input id="pg-name" class="inline-input name" data-pg-field="name" placeholder="棚割名" title="棚割名（クリックして編集）">
+        <details class="menu pg-menu">
+          <summary title="棚割の切り替え・新規作成・複製・削除" aria-label="棚割の切り替え">▾</summary>
+          <div class="menu-body">
+            <div class="menu-label">棚割を切り替え</div>
+            <div class="pg-list" id="pg-list"></div>
+            <div class="menu-sep"></div>
+            <button data-action="pg-new">＋ 新規作成</button>
+            <button data-action="pg-duplicate">この棚割を複製</button>
+            <button data-action="pg-delete" class="danger-text">この棚割を削除</button>
+          </div>
+        </details>
+      </div>
       <div class="memo-wrap">
-        <button id="btn-memo" data-action="memo-toggle" class="small" title="メモ">メモ</button>
+        <button id="btn-memo" data-action="memo-toggle" title="メモ">メモ</button>
         <div class="memo-pop" id="memo-pop" hidden>
           <textarea id="pg-note" data-pg-field="note" rows="4" placeholder="実施期間、展開する新商品、変更理由など"></textarea>
           <div class="memo-meta" id="pg-meta"></div>
         </div>
       </div>
-      <button data-action="pg-new" class="small" title="棚割を新規作成">＋ 新規</button>
-      <details class="menu mini">
-        <summary title="棚割の操作">…</summary>
+    </div>
+
+    <span class="tb-sep"></span>
+
+    <div class="tb-group">
+      <button data-action="undo" id="btn-undo" class="icon" title="元に戻す (Ctrl+Z)" aria-label="元に戻す">↶</button>
+      <button data-action="redo" id="btn-redo" class="icon" title="やり直し (Ctrl+Y)" aria-label="やり直し">↷</button>
+    </div>
+
+    <span class="tb-sep"></span>
+
+    <div class="tb-group zoom">
+      <input type="range" id="zoom" min="0.1" max="1.5" step="0.01" title="縮尺（Ctrl + マウスホイールでも変更できます）">
+      <button data-action="zoom-fit" title="全体が収まるように表示">全体</button>
+    </div>
+
+    <span class="spacer"></span>
+
+    <div class="tb-group">
+      <button data-action="export-images" class="primary" title="パネル 1 台ごとに PNG 画像で保存（お店への送付用）">⬇ 画像で保存</button>
+      <details class="menu file-menu">
+        <summary>ファイル ▾</summary>
         <div class="menu-body">
-          <button data-action="pg-duplicate">この棚割を複製</button>
-          <button data-action="pg-delete" class="danger-text">この棚割を削除</button>
+          <div class="save-state" id="statusbar"></div>
+          <div class="menu-label">棚割</div>
+          <button data-action="export-json">棚割を書き出し (JSON)</button>
+          <button data-action="import-json">棚割を読み込み (JSON)</button>
+          <button data-action="export-images">棚割図を画像で保存（パネルごと）</button>
+          <button data-action="print">印刷 / PDF 保存</button>
+          <div class="menu-label">全データ</div>
+          <button data-action="backup">全データをバックアップ</button>
+          <button data-action="restore">バックアップから復元</button>
+          <button data-action="load-sample">サンプルデータを追加</button>
+          <div class="user-box" id="user-box" hidden></div>
         </div>
       </details>
     </div>
-
-    <div class="group">
-      <button data-action="undo" id="btn-undo" title="元に戻す (Ctrl+Z)" aria-label="元に戻す">↶</button>
-      <button data-action="redo" id="btn-redo" title="やり直し (Ctrl+Y)" aria-label="やり直し">↷</button>
-    </div>
-
-    <div class="group zoom">
-      <input type="range" id="zoom" min="0.1" max="1.5" step="0.01" title="縮尺（Ctrl + マウスホイールでも変更できます）">
-      <button data-action="zoom-fit" class="small" title="全体が収まるように表示">全体</button>
-    </div>
-
-    <button data-action="export-images" class="primary small" title="パネル 1 台ごとに PNG 画像で保存（お店への送付用）">⬇ 画像で保存</button>
-
-    <details class="menu">
-      <summary>ファイル ▾</summary>
-      <div class="menu-body">
-        <div class="menu-label">棚割</div>
-        <button data-action="export-json">棚割を書き出し (JSON)</button>
-        <button data-action="import-json">棚割を読み込み (JSON)</button>
-        <button data-action="export-images">棚割図を画像で保存（パネルごと）</button>
-        <button data-action="print">印刷 / PDF 保存</button>
-        <div class="menu-label">全データ</div>
-        <button data-action="backup">全データをバックアップ</button>
-        <button data-action="restore">バックアップから復元</button>
-        <button data-action="load-sample">サンプルデータを追加</button>
-        <div class="user-box" id="user-box" hidden></div>
-      </div>
-    </details>
   </header>
 
   <main class="layout">
@@ -104,7 +116,6 @@
     </aside>
   </main>
 
-  <footer class="statusbar" id="statusbar"></footer>
 
   <div id="drop-indicator" class="drop-indicator" hidden><span></span></div>
   <div id="drag-ghost" class="drag-ghost" aria-hidden="true"></div>
