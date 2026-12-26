@@ -104,6 +104,24 @@
     });
   }
   const overlaps = (a1, a2, b1, b2) => a1 < b2 && b1 < a2;
+  /**
+   * 商品名の表示位置。同じ商品が横に続けて並んでいるときは、まとめて中央に 1 つだけ表示する。
+   * 戻り値：レイアウトの index → { x, w, bottom }（名前を出さない商品は含まない）
+   */
+  function nameSpots(lay) {
+    const spots = new Map();
+    let g = null;
+    for (const L of [...lay].sort((a, b) => a.x - b.x)) {
+      if (g && g.pid === L.it.productId && g.bottom === L.bottom) {
+        g.end = Math.max(g.end, L.x + L.w);
+      } else {
+        g = { pid: L.it.productId, lead: L.index, x: L.x, end: L.x + L.w, bottom: L.bottom };
+        spots.set(L.index, g);
+      }
+    }
+    for (const v of spots.values()) v.w = v.end - v.x;
+    return spots;
+  }
   // 画像の実際の縦横比（読み込み後に再描画）
   const imgSizes = new Map();
   function imageSize(src) {
@@ -273,7 +291,7 @@
   }
 
   /** 商品 1 件（フェイス × 積み段）。各マスは入力寸法の枠で、画像は縦横比を保ったまま枠内に収める */
-  function itemHTML(L, part, panel, s, stats) {
+  function itemHTML(L, part, panel, s, stats, spot) {
     const { it, p } = L;
     const sel = ui.selection || {};
     const src = p ? Images.url(p.image) : '';
@@ -300,8 +318,9 @@
       + (src ? `--img:url("${U.cssUrl(src)}");` : `--fg:${U.textColor(color)};`);
     const cells = '<span class="cell"></span>'.repeat(L.cols * L.rows);
     // 商品名は画像の下（棚板の商品は棚板の下）
+    // 同じ商品が横に続くときは、先頭の商品だけがまとめた幅の中央に名前を出す
     const nameTop = (panel.height - (hook ? L.bottom : part.y - G.SHELF_T)) * s + 2;
-    const name = `<div class="item-name ${cls.includes('dim') ? 'dim' : ''}" data-item="${esc(it.id)}" style="left:${(G.POST + L.x) * s}px;top:${nameTop}px;width:${L.w * s}px"><span class="n">${esc(p ? p.name : '不明な商品')}</span>${p?.variant ? `<span class="v">${esc(p.variant)}</span>` : ''}</div>`;
+    const name = !spot ? '' : `<div class="item-name ${cls.includes('dim') ? 'dim' : ''}" data-item="${esc(it.id)}" style="left:${(G.POST + spot.x) * s}px;top:${nameTop}px;width:${spot.w * s}px"><span class="n">${esc(p ? p.name : '不明な商品')}</span>${p?.variant ? `<span class="v">${esc(p.variant)}</span>` : ''}</div>`;
     return `<div class="${cls}" draggable="true" data-item="${esc(it.id)}" title="${esc(title + frameNote)}" style="${esc(style)}">${cells}</div>${name}`;
   }
 
@@ -319,7 +338,7 @@
       return `<div class="${cls}" draggable="true" data-part="${esc(part.id)}" title="${partName(part)}　床から ${fmt(part.y)}mm（ドラッグで上下に移動）"
           style="top:${top}px;left:${G.POST * s - 3}px;width:${panel.width * s + 6}px;height:${Math.max(thick(part) * s, 4)}px"></div>
         <div class="part-tag ${over > 0 ? 'over' : ''} ${selected ? 'selected' : ''}" data-part="${esc(part.id)}" style="top:${top}px"><span class="kind">${partName(part)}</span>${over > 0 ? `<b>+${fmt(over)}</b>` : ''}</div>
-        ${layout(part, map).map((L) => itemHTML(L, part, panel, s, stats)).join('')}`;
+        ${((lay) => { const spots = nameSpots(lay); return lay.map((L) => itemHTML(L, part, panel, s, stats, spots.get(L.index))).join(''); })(layout(part, map))}`;
     }).join('');
     const selected = sel.type === 'panel' && sel.id === panel.id;
     const hole = Math.max(G.PITCH * s, 4);
@@ -1215,6 +1234,7 @@
       ctx.fillText(partName(part), ox - 10, Y(part.y) + thick(part) * k / 2);
       ctx.textAlign = 'left';
       ctx.textBaseline = 'top';
+      const spots = nameSpots(lays[ki]);
       lays[ki].forEach((L) => {
         const img = L.p ? imgs.get(L.p.image) : null;
         if (L.p?.image && !img) missing++;
@@ -1246,8 +1266,10 @@
           }
         }
         // 商品名（画像の下）
+        const spot = spots.get(L.index);
+        if (!spot) return; // 同じ商品が横に続くときは、まとめて 1 つだけ
         const below = hook ? Y(L.bottom) : Y(part.y - G.SHELF_T);
-        names.push({ x: X(L.x), y: below + 3, w: L.w * k, text: L.p ? L.p.name : '不明な商品', variant: L.p?.variant || '' });
+        names.push({ x: X(spot.x), y: below + 3, w: spot.w * k, text: L.p ? L.p.name : '不明な商品', variant: L.p?.variant || '' });
       });
     });
     // 名前は最後に描き、白地を敷いて読みやすくする

@@ -15,6 +15,25 @@ const { ROOT, chromium, check, finish, newPage, fixture } = require('./helpers')
 
   check('サンプルの画像がパネルに表示される', (await page.locator('.item.has-image').count()) > 10);
   check('商品名が画像の下に表示される', (await page.locator('.item-name').count()) === (await page.locator('.item').count()));
+  // 同じ商品を右隣にもう 1 つ置くと、名前はまとめて 1 つ（2 つの中央）
+  const same = await page.evaluate(async () => {
+    const part = Store.current().panels[0].parts.find((x) => x.items.length && x.type === 'shelf');
+    const first = part.items[0];
+    const w = Store.products.find((p) => p.id === first.productId).width * first.facings;
+    Store.commit((st) => {
+      const pt = st.planograms.find((g) => g.id === Store.current().id).panels[0].parts.find((x) => x.id === part.id);
+      pt.items.splice(1, 0, { ...structuredClone(first), id: 'dup-test', x: first.x + w });
+    });
+    await new Promise((r) => setTimeout(r, 200));
+    const lead = document.querySelector(`.item-name[data-item="${first.id}"]`);
+    const a = document.querySelector(`.item[data-item="${first.id}"]`).getBoundingClientRect();
+    const b = document.querySelector('.item[data-item="dup-test"]').getBoundingClientRect();
+    const n = lead.getBoundingClientRect();
+    return { dupName: !!document.querySelector('.item-name[data-item="dup-test"]'), center: Math.abs((n.left + n.right) / 2 - (a.left + b.right) / 2) };
+  });
+  check('同じ商品が横に並ぶと商品名は中央に 1 つだけ', !same.dupName && same.center < 2, JSON.stringify(same));
+  await page.keyboard.press('Control+z');
+  await page.waitForTimeout(200);
   const nv = await page.evaluate(() => { const e = document.querySelector('.item-name .v'); return e && { n: e.previousElementSibling.textContent, v: e.textContent, block: getComputedStyle(e).display }; });
   check('種類は商品名の下に改行して表示', !!nv && nv.v && nv.block === 'block' && !nv.n.includes(nv.v), JSON.stringify(nv));
   check('サンプルに警告がない', (await page.textContent('#inspector')).includes('問題なし'));
